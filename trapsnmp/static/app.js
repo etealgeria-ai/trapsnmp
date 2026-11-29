@@ -875,6 +875,7 @@ function renderRadios(radios) {
     const summary = MASTERS
       .map((name, index) => `${name} ${counts[index] || 0}`)
       .join(" · ");
+    const alarms = (radios.alarms || []).join(" ");
     const ips = radios.hosts || [];
     const tabIndex = Math.max(0, MASTERS.indexOf(tab));
     const source = ips[tabIndex] || "not set";
@@ -885,7 +886,7 @@ function renderRadios(radios) {
       : `${tab} reads SNMP traps from ${source}.`;
     status.textContent = radios.error
       ? `${radios.error} · ${when}`
-      : `${origin} ${summary}. ${when}`;
+      : `${origin} ${summary}. ${when}${alarms ? ` Alarm: ${alarms}` : ""}`;
   }
   const note = document.getElementById("radio-note");
   if (note) note.textContent = radios.enabled ? `Polling every ${radios.interval}s` : "";

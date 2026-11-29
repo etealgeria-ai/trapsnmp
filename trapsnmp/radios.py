@@ -684,18 +684,37 @@ def _mac_key(value) -> str:
     return _as_mac(value) or str(value or "").strip().upper()
 
 
-def assign_slots(previous: list[dict], incoming: list[dict], limit: int = _MAX_REMOTES) -> tuple[list[dict], list[str]]:
-    """Keep each MAC in the slot it already has. A missing device stays put and is marked absent."""
+def is_simulated_mac(value) -> bool:
+    """MACs produced by the RSSI sine and the localhost preview. They are not physical radios."""
+    mac = _mac_key(value)
+    parts = mac.split(":")
+    if len(parts) != 6 or parts[0] != "00" or parts[1] != "1A" or parts[2] != "8B":
+        return False
+    try:
+        master = int(parts[3], 16)
+    except ValueError:
+        return False
+    return 1 <= master <= MASTER_COUNT
+
+
+def assign_slots(previous: list[dict], incoming: list[dict], limit: int = _MAX_REMOTES) -> tuple[list[dict], list[str], list[str]]:
+    """Keep each MAC in the slot it already has. A missing device stays put and is marked absent.
+
+    An existing MAC is never moved, released, or given to another radio. A new MAC
+    may use only a slot that has never held one. When every slot is taken, the new
+    MAC is returned in the rejected list and the table is left unchanged.
+    """
     slots: list[dict | None] = []
     by_mac: dict[str, int] = {}
     added: list[str] = []
+    rejected: list[str] = []
     for row in previous:
         if not row or not row.get("mac"):
             slots.append(None)
             continue
         mac = _mac_key(row.get("mac"))
         if not mac or mac in by_mac:
-            slots.append(None)
+            slots.append(dict(row) if row else None)
             continue
         kept = dict(row)
         kept["mac"] = mac
@@ -704,13 +723,15 @@ def assign_slots(previous: list[dict], incoming: list[dict], limit: int = _MAX_R
         slots.append(kept)
         by_mac[mac] = len(slots) - 1
     seen: set[str] = set()
-    incoming_macs = {_mac_key(row.get("mac")) for row in incoming if row.get("mac")}
-    incoming_macs.discard("")
     for row in incoming:
         mac = _mac_key(row.get("mac"))
+        if is_simulated_mac(mac):
+            continue
         if mac and mac in by_mac:
             current = slots[by_mac[mac]] or {}
             for key, value in row.items():
+                if key == "simulated":
+                    continue
                 if value not in (None, ""):
                     current[key] = value
             current["mac"] = mac
@@ -722,23 +743,18 @@ def assign_slots(previous: list[dict], incoming: list[dict], limit: int = _MAX_R
             continue
         placed = None
         for index, current in enumerate(slots):
-            if current is None or not current.get("mac"):
+            if current is None or not _mac_key(current.get("mac")):
                 placed = index
                 break
-        if placed is None and len(slots) >= limit:
-            for index, current in enumerate(slots):
-                if current and current.get("absent") and _mac_key(current.get("mac")) not in incoming_macs:
-                    placed = index
-                    old = _mac_key(current.get("mac"))
-                    by_mac.pop(old, None)
-                    log.info("Slot %s now belongs to %s; %s was absent", index + 1, mac or "?", old)
-                    break
         if placed is None:
             if len(slots) >= limit:
+                if mac:
+                    rejected.append(mac)
                 continue
             slots.append(None)
             placed = len(slots) - 1
         fresh = dict(row)
+        fresh.pop("simulated", None)
         if mac:
             fresh["mac"] = mac
             if _as_mac(fresh.get("address")):
@@ -750,11 +766,11 @@ def assign_slots(previous: list[dict], incoming: list[dict], limit: int = _MAX_R
             seen.add(mac)
             added.append(mac)
     for row in slots:
-        if row and row.get("mac") and _mac_key(row.get("mac")) not in seen:
+        if row and _mac_key(row.get("mac")) and _mac_key(row.get("mac")) not in seen:
             row["absent"] = True
-    while slots and (slots[-1] is None or not slots[-1].get("mac")):
+    while slots and (slots[-1] is None or not _mac_key(slots[-1].get("mac"))):
         slots.pop()
-    return slots, added
+    return slots, added, rejected
 
 
 class OrbitMaster:
@@ -770,6 +786,10 @@ class OrbitMaster:
         self.stale = [False] * MASTER_COUNT
         self.full = [False] * MASTER_COUNT
         self._full_logged = [False] * MASTER_COUNT
+        self._endpoint_full_logged = [False] * MASTER_COUNT
+        self.alarms: list[str] = []
+        self.preview_remotes: list[list[dict]] = [[] for _ in range(MASTER_COUNT)]
+        self.preview_endpoints: list[list[dict]] = [[] for _ in range(MASTER_COUNT)]
         self.error: str | None = None
         self.updated_at = ""
         self.polling = False
@@ -867,74 +887,50 @@ class OrbitMaster:
 
     def apply_trap(self, source: str, binds: list[tuple[str, object]]) -> list[tuple[int, list[tuple[int, dict]]]]:
         """Update remotes from a trap. The source IP selects a master, and a known MAC selects its slot."""
-        incoming = self._macs_in_trap(binds)
+        incoming = [
+            row
+            for row in self._macs_in_trap(binds)
+            if not is_simulated_mac(row.get("mac"))
+        ]
         if not incoming:
             return []
         source_index = self.station_index(source)
+        if is_loopback(source):
+            source_index = None
         grouped: dict[int, list[dict]] = {}
         for row in incoming:
-            mac = str(row.get("mac") or "")
+            mac = _mac_key(row.get("mac"))
             owner = self.find_mac(mac) if mac else None
             if owner is not None:
                 index = owner[0]
-            elif source_index is not None and len(row) > 1:
+            elif source_index is not None:
                 index = source_index
             else:
                 continue
             if not self.active[index]:
                 continue
+            if owner is None:
+                elsewhere = self.find_mac(mac)
+                if elsewhere is not None and elsewhere[0] != index:
+                    continue
             grouped.setdefault(index, []).append(row)
         results: list[tuple[int, list[tuple[int, dict]]]] = []
         for index, rows in grouped.items():
-            current = list(self.stations[index])
-            positions = {
-                _as_mac(row.get("mac")) or str(row.get("mac") or ""): slot
-                for slot, row in enumerate(current)
-                if row and row.get("mac")
-            }
-            changed: list[tuple[int, dict]] = []
-            added = False
-            for row in rows:
-                row["master"] = self.hosts[index]
-                row["source"] = source
-                row["absent"] = False
-                mac = _mac_key(row.get("mac"))
-                row["mac"] = mac
-                if _as_mac(row.get("address")):
-                    row["address"] = mac
-                if mac and mac in positions:
-                    slot = positions[mac]
-                    existing = dict(current[slot] or {})
-                    for key, value in row.items():
-                        if value not in (None, ""):
-                            existing[key] = value
-                    existing["absent"] = False
-                    current[slot] = existing
-                    changed.append((slot + 1, existing))
-                    continue
-                if not mac or len(row) <= 1:
-                    continue
-                hole = next((slot for slot, item in enumerate(current) if not item or not item.get("mac")), None)
-                if hole is None and len(current) < _MAX_REMOTES:
-                    current.append(None)
-                    hole = len(current) - 1
-                if hole is None:
-                    absent = next((slot for slot, item in enumerate(current) if item and item.get("absent")), None)
-                    if absent is None:
-                        self._note_full(index)
-                        continue
-                    hole = absent
-                current[hole] = row
-                positions[mac] = hole
-                changed.append((hole + 1, row))
-                added = True
-                self._note_full(index)
-            if not changed:
+            wanted = {_mac_key(row.get("mac")) for row in rows}
+            placed, added, rejected = assign_slots(self.stations[index], rows)
+            self._alarm_full(index, "remote", rejected, _MAX_REMOTES)
+            changed = [
+                (slot, row)
+                for slot, row in enumerate(placed, start=1)
+                if row and _mac_key(row.get("mac")) in wanted
+            ]
+            if not changed and not added:
                 continue
-            self.stations[index] = current
+            self.stations[index] = placed
             if added:
                 self._save()
-            results.append((index + 1, changed))
+            if changed:
+                results.append((index + 1, changed))
         if results:
             self.updated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
             self.error = None
@@ -970,6 +966,7 @@ class OrbitMaster:
             "error": self.error,
             "stale": list(self.stale),
             "full": list(self.full),
+            "alarms": list(self.alarms),
             "updatedAt": self.updated_at,
             "count": sum(1 for group in self.stations for row in group if row and row.get("mac") and not row.get("absent")),
             "masterCounts": [
@@ -1018,10 +1015,12 @@ class OrbitMaster:
         while len(previous) < MASTER_COUNT:
             previous.append("")
         for index, (before, after) in enumerate(zip(previous, parsed)):
-            if before != after:
-                self.replaced.append((index, list(self.stations[index])))
-                self.stations[index] = []
-                self.stale[index] = False
+            if before == after:
+                continue
+            for table in (self.stations[index], self.endpoints[index]):
+                for row in table:
+                    if row:
+                        row["master"] = after
         self.community = community
         self.port = int(port)
         self.interval = int(interval)
@@ -1048,6 +1047,23 @@ class OrbitMaster:
             self.stale[index] = True
         self._save()
         self._ensure_loop()
+
+    def _alarm_full(self, index: int, kind: str, rejected: list[str], limit: int) -> None:
+        if not rejected:
+            return
+        logged = self._full_logged if kind == "remote" else self._endpoint_full_logged
+        if kind == "remote":
+            self.full[index] = True
+        mac = rejected[0]
+        text = (
+            f"GE Master Station {index + 1} {kind} table is full "
+            f"({limit}). {mac} was not assigned."
+        )
+        if text not in self.alarms:
+            self.alarms.append(text)
+        if not logged[index]:
+            log.warning(text)
+            logged[index] = True
 
     def _note_full(self, index: int, occupied: int | None = None) -> None:
         if occupied is None:
@@ -1096,57 +1112,70 @@ class OrbitMaster:
                         endpoints[index] = list(self.endpoints[index])
                         continue
                     if is_loopback(host):
-                        incoming = simulated_remotes(
+                        self.preview_remotes[index] = simulated_remotes(
                             index + 1,
                             host,
                             time.monotonic() - self._sim_t0,
                             self._sim_stats.setdefault(index, {}),
                         )
-                        interfaces[index] = [simulated_ln(index + 1, host)]
-                        incoming_end = simulated_endpoints(index + 1, host)
-                    else:
-                        try:
-                            binds = await _walk(self._engine(), host, self.port, self.community)
-                        except Exception as exc:
-                            errors.append(f"{host}: {exc}")
-                            stations[index] = list(self.stations[index])
-                            interfaces[index] = list(self.interfaces[index])
-                            endpoints[index] = list(self.endpoints[index])
-                            self.stale[index] = True
+                        self.preview_endpoints[index] = simulated_endpoints(index + 1, host)
+                        stations[index] = list(self.stations[index])
+                        interfaces[index] = list(self.interfaces[index])
+                        endpoints[index] = list(self.endpoints[index])
+                        continue
+                    self.preview_remotes[index] = []
+                    self.preview_endpoints[index] = []
+                    try:
+                        binds = await _walk(self._engine(), host, self.port, self.community)
+                    except Exception as exc:
+                        errors.append(f"{host}: {exc}")
+                        stations[index] = list(self.stations[index])
+                        interfaces[index] = list(self.interfaces[index])
+                        endpoints[index] = list(self.endpoints[index])
+                        self.stale[index] = True
+                        continue
+                    incoming = []
+                    incoming_end = None
+                    seen: set[str] = set()
+                    for row in rows_from_binds(binds):
+                        row["master"] = host
+                        mac = str(row.get("mac") or "")
+                        if mac and mac in seen:
                             continue
-                        incoming = []
-                        incoming_end = None
-                        seen: set[str] = set()
-                        for row in rows_from_binds(binds):
+                        if mac:
+                            seen.add(mac)
+                        incoming.append(row)
+                        if len(incoming) >= _MAX_REMOTES:
+                            break
+                    incoming = [
+                        row
+                        for row in incoming
+                        if (owner := self.find_mac(row.get("mac"))) is None or owner[0] == index
+                    ]
+                    try:
+                        status_binds = await _walk(self._engine(), host, self.port, self.community, STATUS_ENTRY)
+                        interfaces[index] = rows_from_entry(status_binds, STATUS_ENTRY, STATUS_COLUMNS, mac_index=False)[:LN_SLOTS]
+                    except Exception as exc:
+                        errors.append(f"{host} status: {exc}")
+                        interfaces[index] = list(self.interfaces[index])
+                    try:
+                        end_binds = await _walk(self._engine(), host, self.port, self.community, ENDPOINT_ENTRY)
+                        incoming_end = rows_from_entry(end_binds, ENDPOINT_ENTRY, ENDPOINT_COLUMNS, mac_index=True)
+                        for row in incoming_end:
                             row["master"] = host
-                            mac = str(row.get("mac") or "")
-                            if mac and mac in seen:
-                                continue
-                            if mac:
-                                seen.add(mac)
-                            incoming.append(row)
-                            if len(incoming) >= _MAX_REMOTES:
-                                break
-                        try:
-                            status_binds = await _walk(self._engine(), host, self.port, self.community, STATUS_ENTRY)
-                            interfaces[index] = rows_from_entry(status_binds, STATUS_ENTRY, STATUS_COLUMNS, mac_index=False)[:LN_SLOTS]
-                        except Exception as exc:
-                            errors.append(f"{host} status: {exc}")
-                            interfaces[index] = list(self.interfaces[index])
-                        try:
-                            end_binds = await _walk(self._engine(), host, self.port, self.community, ENDPOINT_ENTRY)
-                            incoming_end = rows_from_entry(end_binds, ENDPOINT_ENTRY, ENDPOINT_COLUMNS, mac_index=True)
-                            for row in incoming_end:
-                                row["master"] = host
-                        except Exception as exc:
-                            errors.append(f"{host} endpoints: {exc}")
-                            endpoints[index] = list(self.endpoints[index])
-                            incoming_end = None
-                    placed, added = assign_slots(self.stations[index], incoming)
+                    except Exception as exc:
+                        errors.append(f"{host} endpoints: {exc}")
+                        endpoints[index] = list(self.endpoints[index])
+                        incoming_end = None
+                    placed, added, rejected = assign_slots(self.stations[index], incoming)
+                    self._alarm_full(index, "remote", rejected, _MAX_REMOTES)
                     stations[index] = placed
                     end_added: list[str] = []
                     if incoming_end is not None:
-                        end_placed, end_added = assign_slots(self.endpoints[index], incoming_end, ENDPOINT_SLOTS)
+                        end_placed, end_added, end_rejected = assign_slots(
+                            self.endpoints[index], incoming_end, ENDPOINT_SLOTS
+                        )
+                        self._alarm_full(index, "endpoint", end_rejected, ENDPOINT_SLOTS)
                         endpoints[index] = end_placed
                     self.stale[index] = False
                     self._note_full(index, occupied=sum(1 for row in placed if row and row.get("mac")))
@@ -1156,7 +1185,8 @@ class OrbitMaster:
                     for index in range(MASTER_COUNT):
                         # A trap may have stored a MAC while this walk was running.
                         live = [row for row in stations[index] if row and row.get("mac") and not row.get("absent")]
-                        stations[index], extra = assign_slots(self.stations[index], live)
+                        stations[index], extra, rejected = assign_slots(self.stations[index], live)
+                        self._alarm_full(index, "remote", rejected, _MAX_REMOTES)
                         if extra:
                             need_save = True
                     self.stations = stations

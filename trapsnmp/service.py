@@ -271,15 +271,24 @@ class Service:
         while len(stations) < MASTER_COUNT:
             stations.append([])
         for master, remotes in enumerate(stations[:MASTER_COUNT], start=1):
+            preview = []
+            if master - 1 < len(self.radios.preview_remotes):
+                preview = self.radios.preview_remotes[master - 1]
             for slot in range(1, REMOTE_TAG_COUNT + 1):
                 row = remotes[slot - 1] if slot <= len(remotes) else None
+                simulated = False
                 if not row or not row.get("mac"):
-                    continue
+                    row = preview[slot - 1] if slot <= len(preview) else None
+                    simulated = bool(row and row.get("mac"))
+                    if not simulated:
+                        continue
                 node = f"ns={index};s=Master{master}.Remote{slot}" if index else f"Master{master}.Remote{slot}"
                 if row is not None:
                     row["rssiNode"] = f"{node}.rssi"
                 fields = slot_fields(row)
                 fields = {key: value for key, value in fields.items() if value is not None}
+                if simulated:
+                    fields["simulated"] = True
                 slots.append({"tag": f"Master{master}.Remote{slot}", "node": node, **fields})
         snap["slots"] = slots
         snap.pop("remotes", None)
