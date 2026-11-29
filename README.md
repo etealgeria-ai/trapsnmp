@@ -34,7 +34,7 @@ Stop the copy you started by hand before installing, so UDP 161 and OPC UA 4840 
 
 The default SNMPv3 user is `trapsnmp`, authPriv, SHA passphrase `trapsnmp-auth`, AES passphrase `trapsnmp-priv`. Communities `public` and `private` are accepted. More communities and users can be added from the console.
 
-Each trap is written under `Objects/trapsnmp` (`Latest.*`, recent slots, gateway counters) and raised as `SnmpTrapEvent`. The trap-tag driver also latches `TRAP_V1` / `TRAP_V2C` Booleans, fills each tag's virtual table, and queues the message at `EVENTS_001`. Write false to a Boolean to arm the next change. An optional upstream client can also write the trap JSON to another OPC UA node.
+Each trap is written under `Objects/trapsnmp` (`Latest.*`, recent slots, gateway counters) and raised as `SnmpTrapEvent`. The GE radio values are under `Radios`. An optional upstream client can also write the trap JSON to another OPC UA node.
 
 The built-in SNMP agent answers Get, GetNext, GetBulk, and Set on UDP 1161 when the trap receiver is using UDP 161, and can forward the latest trap to configured destinations.
 
@@ -74,10 +74,9 @@ The RSSI sine stays stopped at startup. Start it from the Send page. Each step i
 
 ## Running continuously
 
-- Memory stays flat under steady trap traffic. Lists, logs, sessions, and queues all have fixed sizes.
-- Each new trap OID or port number adds about 21 OPC UA nodes under `Tags`, and they are kept until restart. After 2,000 such addresses (about 42,000 nodes), new ones get no `TRAP_` tags; their traps still reach `Latest`, `Recent`, `EVENTS_001`–`EVENTS_010`, and the event, and the trace says "trap tag limit reached". Raise `MAX_TRAP_TAGS` in `trap_tags.py` if your devices need more.
+- Memory stays flat under steady trap traffic. Lists, logs, sessions, and queues all have fixed sizes. Trap values stay in `Latest` and `Recent`; new trap OIDs do not add OPC UA nodes.
 - Each SNMPv3 sender engine ID gets its own copy of the user; at most 1,024 are kept, oldest dropped first.
 - The OPC UA certificate is valid for 15 years. Within 30 days of expiry the gateway warns once a day in the log and trace, and a restart renews it (clients then trust the new one).
 - An unreachable GE master is logged once when polling starts failing and once when it recovers.
 - Logs go to standard output. Run the gateway under systemd or another service manager that rotates logs.
-- The RSSI sine writes about 300 OPC UA nodes per trap (255 traps every 10 s). Leave it off on a production gateway.
+- The RSSI sine updates the Remote tags for all seven masters every 10 seconds. Leave it off on a production gateway.

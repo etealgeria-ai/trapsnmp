@@ -599,35 +599,16 @@ class Service:
         else:
             detail = "STOPPED" if not self.agent.error else f"STOPPED · {self.agent.error}"
             step("SNMP agent", True, detail, status="STOPPED")
-        if self.opc.ready and not self.opc.readback_enabled:
-            step("Trap tag", True, "Skipped. The internal readback session is off.", skipped=True)
-            step("Events queue", True, "Skipped. The internal readback session is off.", skipped=True)
-        elif self.opc.ready and (self.tags.community or self.tags.device_ip):
-            parts = []
-            if self.tags.community:
-                parts.append(f"community {self.tags.community}")
-            if self.tags.device_ip:
-                parts.append(f"device {self.tags.device_ip}")
-            detail = "Skipped. The Tags filter is " + " and ".join(parts) + "."
-            step("Trap tag", True, detail, skipped=True)
-            step("Events queue", True, detail, skipped=True)
-        elif self.opc.ready:
+        if self.opc.ready:
             try:
-                latched = await self.opc.read_tag("TRAP_V2C:.1.3.6.1.6.3.1.1.5.2")
-                queued = await self.opc.read_tag("EVENTS_001")
+                latest = await self.opc.read_tag("Latest.TrapOid")
             except Exception as exc:
-                step("Trap tag", False, str(exc))
+                step("Latest trap", False, str(exc))
             else:
                 step(
-                    "Trap tag",
-                    latched is True,
-                    "TRAP_V2C warmStart latched" if latched is True else f"Boolean is {latched}",
-                )
-                text = queued if isinstance(queued, str) else ""
-                step(
-                    "Events queue",
-                    "1.3.6.1.6.3.1.1.5" in text,
-                    text[:140] or "EVENTS_001 is empty",
+                    "Latest trap",
+                    latest == "1.3.6.1.6.3.1.1.5.2",
+                    latest or "Latest.TrapOid is empty",
                 )
         elapsed = int((datetime.now(timezone.utc) - started).total_seconds() * 1000)
         return {
@@ -805,16 +786,6 @@ class Service:
             extra = ", forward failed"
         if published.get("error"):
             extra += f", OPC UA error: {published['error']}"
-        if self.tags.accept(public):
-            try:
-                written = await self.opc.write_tags(self.tags.apply(public))
-                published["written"] = int(published.get("written") or 0) + written
-            except Exception:
-                log.exception("trap tag update failed")
-            if self.tags.limited_last:
-                extra += ", trap tag limit reached"
-        else:
-            extra += ", kept off the trap tags"
         who = public["user"] if public["version"] == "v3" else (public["community"] or "—")
         how = f" {public['securityLevel']}" if public["version"] == "v3" else ""
         origin = public["source"] or "unknown"

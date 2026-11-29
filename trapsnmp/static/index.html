@@ -34,7 +34,6 @@
 
     <nav class="nav" aria-label="Console">
       <button type="button" class="nav-btn active" data-view="monitor" aria-selected="true">Monitor</button>
-      <button type="button" class="nav-btn" data-view="tags" aria-selected="false">Tags</button>
       <button type="button" class="nav-btn" data-view="send" aria-selected="false">Send</button>
       <button type="button" class="nav-btn" data-view="access" aria-selected="false">Access</button>
       <button type="button" class="nav-btn" data-view="agent" aria-selected="false">Agent</button>
@@ -113,53 +112,6 @@
         <ol class="trace" id="trace">
           <li>The path log fills as traps move from SNMP into OPC UA.</li>
         </ol>
-      </section>
-    </div>
-
-    <div class="view" data-view-panel="tags" hidden>
-      <section class="panel">
-        <div class="panel-head">
-          <p class="index">01</p>
-          <h2>Trap tags</h2>
-        </div>
-        <p class="hint">A matching trap sets the Boolean true and fills the virtual table. Write false from OPC UA to arm the next change. The same message is queued at EVENTS_001.</p>
-        <div class="bits" id="trap-bits"></div>
-        <dl class="facts">
-          <div>
-            <dt>EVENTS_COUNT</dt>
-            <dd id="events-count">0</dd>
-          </div>
-          <div>
-            <dt>EVENTS_001</dt>
-            <dd class="mono" id="events-001">—</dd>
-          </div>
-        </dl>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr><th>Field</th><th>Value</th></tr>
-            </thead>
-            <tbody id="events-fields"></tbody>
-          </table>
-        </div>
-      </section>
-      <section class="panel">
-        <div class="panel-head">
-          <p class="index">02</p>
-          <h2>Accept</h2>
-        </div>
-        <p class="hint">Leave both blank to accept every trap. A community ignores SNMPv3, which is already checked by username.</p>
-        <form id="tag-filter">
-          <label class="field">
-            <span>Community</span>
-            <input name="community" spellcheck="false" placeholder="any" />
-          </label>
-          <label class="field">
-            <span>Device address</span>
-            <input name="deviceIp" spellcheck="false" placeholder="any" />
-          </label>
-          <button type="submit" class="primary">Save filter</button>
-        </form>
       </section>
     </div>
 
@@ -712,6 +664,6 @@
         <p class="hint">Chrome says Not secure because Windows does not trust this console. The https download is blocked while the warning is still there. Open <a href="http://127.0.0.1:8888/trust-windows.bat">http://127.0.0.1:8888/trust-windows.bat</a>, right-click the file, choose Run as administrator, then quit Chrome completely.</p>
       </form>
     </div>
-    <script src="/static/app.js?v=20"></script>
+    <script src="/static/app.js?v=21"></script>
   </body>
 </html>

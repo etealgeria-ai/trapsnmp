@@ -228,8 +228,6 @@ class OpcuaBridge:
             await add_var(upstream, "Upstream.Status", "Status", "Not forwarding", ua.VariantType.String)
             await add_var(upstream, "Upstream.Forwarded", "Forwarded", 0, ua.VariantType.UInt64)
 
-            tags = await root.add_object(ua.NodeId("Tags", idx), "Tags")
-            self._tags_parent = tags
             self._ns = idx
             radios = await root.add_object(ua.NodeId("Radios", idx), "Radios")
             self._radios_parent = radios
@@ -263,8 +261,6 @@ class OpcuaBridge:
                                 ua.AttributeIds.DisplayName,
                                 ua.DataValue(ua.Variant(ua.LocalizedText(short), ua.VariantType.LocalizedText)),
                             )
-            await self._install_tag_nodes()
-
             event_type = await server.create_custom_event_type(
                 idx,
                 "SnmpTrapEvent",
@@ -474,7 +470,7 @@ class OpcuaBridge:
         ns = self.namespace_index or 2
         folders: list[str] = []
         if folder == "trapsnmp":
-            folders = ["Latest", "Gateway", "Upstream", "Recent", "Radios", "Tags"]
+            folders = ["Latest", "Gateway", "Upstream", "Recent", "Radios"]
             keys: list[str] = []
         elif folder == "Radios":
             folders = list(MASTERS)
@@ -497,12 +493,6 @@ class OpcuaBridge:
             keys = [key for key in self.nodes if key.startswith(folder + ".")]
         elif folder in ("Latest", "Gateway", "Upstream", "Recent"):
             keys = [key for key in self.nodes if key.startswith(folder + ".")]
-        elif folder == "Tags":
-            keys = [
-                key
-                for key in self.nodes
-                if not key.startswith(("Latest.", "Gateway.", "Upstream.", "Recent.", "Radios.", "Remote", "Master"))
-            ]
         else:
             return {"ok": False, "error": "Unknown folder.", "folders": [], "items": []}
         if query:

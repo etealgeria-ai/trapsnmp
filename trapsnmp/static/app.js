@@ -791,7 +791,6 @@ function opcTree() {
         }
       }
     }
-    parts.push(button("Tags", "Tags", "child", false));
   }
   host.innerHTML = parts.join("");
 }
@@ -1236,7 +1235,7 @@ document.querySelector(".nav").addEventListener("click", (event) => {
 });
 
 const initial = (location.hash || "").replace("#", "");
-if (["monitor", "tags", "send", "access", "agent", "config", "radios", "publish", "diag"].includes(initial)) showView(initial);
+if (["monitor", "send", "access", "agent", "config", "radios", "opc", "publish", "diag"].includes(initial)) showView(initial);
 
 document.getElementById("run-diag").addEventListener("click", async () => {
   const button = document.getElementById("run-diag");
