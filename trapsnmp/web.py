@@ -24,6 +24,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
 from trapsnmp.catalog import PRESETS
+from trapsnmp.radios import is_loopback
 from trapsnmp.service import Service
 from trapsnmp.settings import data_dir
 
@@ -485,7 +486,10 @@ async def handle_radios(request: web.Request) -> web.Response:
             )
             service._allow_master_traps()
             await service.release_radio_tags()
-        if action == "poll":
+        if action == "poll" or any(
+            is_loopback(host) and flag
+            for host, flag in zip(service.radios.hosts, service.radios.active)
+        ):
             await service.radios.poll()
     except (TypeError, ValueError) as exc:
         return _json_error(str(exc))

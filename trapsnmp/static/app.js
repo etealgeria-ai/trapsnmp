@@ -853,9 +853,14 @@ function renderRadios(radios) {
     const ips = radios.hosts || [];
     const tabIndex = tab === "Master2" ? 1 : tab === "Master3" ? 2 : 0;
     const source = ips[tabIndex] || "not set";
+    const loopback = /^(127\.0\.0\.1|localhost|::1)$/i.test(source);
+    const active = (radios.active || [])[tabIndex];
+    const origin = loopback
+      ? (active ? `${tab} is simulated on ${source}.` : `${tab} is ${source}. Activate it to simulate radios.`)
+      : `${tab} reads SNMP traps from ${source}.`;
     status.textContent = radios.error
       ? `${radios.error} · ${when}`
-      : `${tab} reads SNMP traps from ${source}. ${summary}. ${when}`;
+      : `${origin} ${summary}. ${when}`;
   }
   const note = document.getElementById("radio-note");
   if (note) note.textContent = radios.enabled ? `Polling every ${radios.interval}s` : "";

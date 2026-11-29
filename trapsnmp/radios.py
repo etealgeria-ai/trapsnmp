@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
+import random
 import re
 import socket
 import threading
@@ -374,6 +376,59 @@ def slot_fields(row: dict | None) -> dict:
     return values
 
 
+def is_loopback(host: str) -> bool:
+    return host.strip().lower() in {"127.0.0.1", "localhost", "::1"}
+
+
+_SIM_MODS = ("qpsk", "qam16", "qam64", "fsk9600")
+_SIM_COUNTERS = ("txPackets", "txBytes", "rxPackets", "rxBytes", "txError", "rxError", "txDrop", "rxDrop")
+
+
+def simulated_remotes(master: int, host: str, elapsed: float, stats: dict) -> list[dict]:
+    """Stable simulated radios for a master whose address is this machine."""
+    angle = 2 * math.pi * ((elapsed % 30.0) / 30.0)
+    rssi = int(round(-75 + 15 * math.sin(angle)))
+    down = int(round(-81 + 15 * math.sin(angle - 0.8)))
+    rows = []
+    for number in range(1, _MAX_REMOTES + 1):
+        mac = f"00:1A:8B:{master:02X}:{(number >> 8) & 0xFF:02X}:{number & 0xFF:02X}"
+        index = "1." + ".".join(str(int(part, 16)) for part in mac.split(":"))
+        ip = f"10.{master}.{(number - 1) // 254 + 1}.{(number - 1) % 254 + 1}"
+        counters = stats.setdefault(number, {key: random.randint(0, 500) for key in _SIM_COUNTERS})
+        for key, value in counters.items():
+            counters[key] = (value + random.randint(0, 40 if key.endswith("Bytes") else 8)) % 1_000_000
+        shift = (master - 1) * 3
+        rows.append({
+            "ifIndex": 1,
+            "mac": mac,
+            "key": mac.replace(":", ""),
+            "index": index,
+            "address": mac,
+            "ip": ip,
+            "allIp": ip,
+            "name": f"ORBIT-{number}",
+            "version": "4.6.1",
+            "gateway": "00:1A:8B:FF:00:01",
+            "link": "associated" if random.random() > 0.08 else random.choice(("scanning", "negotiating", "disassociated")),
+            "ttl": random.randint(30, 300),
+            "nicId": 1000 + number,
+            "rssi": max(-110, min(-40, rssi - shift + random.randint(-8, 8))),
+            "downRssi": max(-110, min(-40, down - shift + random.randint(-8, 8))),
+            "evm": random.randint(4, 35),
+            "downEvm": random.randint(4, 35),
+            "mod": random.choice(_SIM_MODS),
+            "downMod": random.choice(_SIM_MODS),
+            "temp": int(round(38 + 6 * math.sin(angle + number / 8) + random.randint(-2, 2))),
+            "alarmed": random.random() < 0.08,
+            "oid": f"{ENTRY}.6.{index}",
+            "master": host,
+            "source": host,
+            "absent": False,
+            **counters,
+        })
+    return rows
+
+
 def assign_slots(previous: list[dict], incoming: list[dict]) -> tuple[list[dict], list[str]]:
     """Keep each radio in the slot it already has. A missing radio stays put and is marked absent."""
     slots: list[dict | None] = []
@@ -447,6 +502,8 @@ class OrbitMaster:
         self._lock = asyncio.Lock()
         self._host_ips: dict[str, tuple[float, str]] = {}
         self._resolving: set[str] = set()
+        self._sim_t0 = time.monotonic()
+        self._sim_stats: dict[int, dict] = {}
         self.replaced: list[tuple[int, list]] = []
         self.quieted: list[tuple[int, list]] = []
 
@@ -703,25 +760,33 @@ class OrbitMaster:
                     if not host or not self.active[index]:
                         stations[index] = list(self.stations[index])
                         continue
-                    try:
-                        binds = await _walk(self._engine(), host, self.port, self.community)
-                    except Exception as exc:
-                        errors.append(f"{host}: {exc}")
-                        stations[index] = list(self.stations[index])
-                        self.stale[index] = True
-                        continue
-                    incoming: list[dict] = []
-                    seen: set[str] = set()
-                    for row in rows_from_binds(binds):
-                        row["master"] = host
-                        mac = str(row.get("mac") or "")
-                        if mac and mac in seen:
+                    if is_loopback(host):
+                        incoming = simulated_remotes(
+                            index + 1,
+                            host,
+                            time.monotonic() - self._sim_t0,
+                            self._sim_stats.setdefault(index, {}),
+                        )
+                    else:
+                        try:
+                            binds = await _walk(self._engine(), host, self.port, self.community)
+                        except Exception as exc:
+                            errors.append(f"{host}: {exc}")
+                            stations[index] = list(self.stations[index])
+                            self.stale[index] = True
                             continue
-                        if mac:
-                            seen.add(mac)
-                        incoming.append(row)
-                        if len(incoming) >= _MAX_REMOTES:
-                            break
+                        incoming = []
+                        seen: set[str] = set()
+                        for row in rows_from_binds(binds):
+                            row["master"] = host
+                            mac = str(row.get("mac") or "")
+                            if mac and mac in seen:
+                                continue
+                            if mac:
+                                seen.add(mac)
+                            incoming.append(row)
+                            if len(incoming) >= _MAX_REMOTES:
+                                break
                     placed, added = assign_slots(self.stations[index], incoming)
                     stations[index] = placed
                     self.stale[index] = False
