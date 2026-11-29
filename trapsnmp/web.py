@@ -630,7 +630,14 @@ async def _serve_http_and_https(factory, ssl_context: ssl.SSLContext, port: int)
     sock.setblocking(False)
     log.info("console ready at http://127.0.0.1:%s/ and https://127.0.0.1:%s/", port, port)
     while True:
-        client, _addr = await loop.sock_accept(sock)
+        try:
+            client, _addr = await loop.sock_accept(sock)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("console accept failed")
+            await asyncio.sleep(1)
+            continue
         asyncio.create_task(_hand_console(loop, client, factory, ssl_context))
 
 

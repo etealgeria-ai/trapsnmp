@@ -61,6 +61,15 @@ def _python_executable() -> str:
     raise RuntimeError("Python was not found. Run windows\\install-service.bat again as administrator.")
 
 
+def _rotate_log() -> None:
+    path = _log_path()
+    try:
+        if os.path.isfile(path) and os.path.getsize(path) > 1_000_000:
+            os.replace(path, path + ".1")
+    except OSError:
+        return
+
+
 def _launch() -> subprocess.Popen:
     folder = _root()
     data = os.path.join(folder, "data")
@@ -71,19 +80,18 @@ def _launch() -> subprocess.Popen:
     env["PYTHONUNBUFFERED"] = "1"
     env["TRAPSNMP_SERVICE"] = "1"
     env["PYTHONPATH"] = folder + os.pathsep + env.get("PYTHONPATH", "")
-    log = open(_log_path(), "a", encoding="utf-8")
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
-    # DETACHED_PROCESS and CREATE_NO_WINDOW cannot be combined. Prefer no console.
+    flags = 0
     if getattr(subprocess, "CREATE_NO_WINDOW", 0):
         flags = subprocess.CREATE_NO_WINDOW
+    _rotate_log()
     _note(f"service starting {python} -m trapsnmp")
     return subprocess.Popen(
         [python, "-m", "trapsnmp"],
         cwd=folder,
         env=env,
         stdin=subprocess.DEVNULL,
-        stdout=log,
-        stderr=log,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
         creationflags=flags,
     )
 

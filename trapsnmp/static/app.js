@@ -868,7 +868,11 @@ function renderRadios(radios) {
   }
   const body = document.getElementById("radio-rows");
   if (body) {
-    const slots = (radios.slots || []).filter((row) => String(row.tag || "").startsWith(`${tab}.`));
+    const found = new Map();
+    for (const row of radios.slots || []) {
+      if (String(row.tag || "").startsWith(`${tab}.`)) found.set(String(row.tag).split(".").pop(), row);
+    }
+    const slots = Array.from({ length: 255 }, (_, index) => found.get(`Remote${index + 1}`) || { tag: `${tab}.Remote${index + 1}` });
     const cell = (value) => (value === null || value === undefined || value === "" ? "—" : esc(String(value)));
     body.innerHTML = slots.length
       ? slots.map((row) => `

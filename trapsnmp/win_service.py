@@ -5,10 +5,11 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
-_CACHE: dict = {"at": 0.0, "value": None}
+_CACHE: dict = {"at": 0.0, "value": None, "running": False}
 
 
 def _scripts() -> Path:
@@ -29,14 +30,28 @@ def _blank(detail: str, *, supported: bool = False) -> dict:
 def status() -> dict:
     if os.name != "nt":
         return _blank("Only Windows can run trapsnmp as a service.")
-    now = time.monotonic()
     cached = _CACHE["value"]
-    if cached is not None and now - _CACHE["at"] < 3:
-        return dict(cached)
-    value = _query()
-    _CACHE["at"] = now
-    _CACHE["value"] = value
-    return dict(value)
+    now = time.monotonic()
+    if cached is None or now - _CACHE["at"] >= 3:
+        _refresh_soon()
+    if cached is None:
+        return _blank("Checking the Windows service.", supported=True)
+    return dict(cached)
+
+
+def _refresh_soon() -> None:
+    if _CACHE["running"]:
+        return
+    _CACHE["running"] = True
+
+    def run() -> None:
+        try:
+            _CACHE["value"] = _query()
+            _CACHE["at"] = time.monotonic()
+        finally:
+            _CACHE["running"] = False
+
+    threading.Thread(target=run, name="trapsnmp-service-status", daemon=True).start()
 
 
 def control(action: str) -> dict:

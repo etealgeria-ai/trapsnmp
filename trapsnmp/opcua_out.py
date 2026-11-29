@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import time
+from collections import deque
 from datetime import datetime, timezone
 
 from asyncua import Client, Server, ua
@@ -106,6 +107,7 @@ class OpcuaBridge:
         self._forward_lock = asyncio.Lock()
         self._forward_pause_until = 0.0
         self._forward_pause_reason = ""
+        self._forward_queue: deque[str] = deque(maxlen=32)
         self._read_lock = asyncio.Lock()
         self.readback_enabled = False
         self._tag_store = None
@@ -546,28 +548,41 @@ class OpcuaBridge:
             "varbinds": trap["varbinds"],
         }
         encoded = json.dumps(payload, separators=(",", ":"))
+        sent_current = False
         if time.monotonic() < self._forward_pause_until:
-            return self._forward_failed(self._forward_pause_reason)
+            self._remember_forward(encoded)
+            return "queued"
         try:
             async with self._forward_lock:
                 if time.monotonic() < self._forward_pause_until:
-                    return self._forward_failed(self._forward_pause_reason)
+                    self._remember_forward(encoded)
+                    return "queued"
                 client = await asyncio.wait_for(self._forward_client(), 4.0)
                 node = client.get_node(self.upstream["nodeId"])
                 await asyncio.wait_for(node.write_value(encoded, ua.VariantType.String), 4.0)
+                self.upstream["forwarded"] += 1
+                sent_current = True
+                while self._forward_queue:
+                    waiting = self._forward_queue.popleft()
+                    await asyncio.wait_for(node.write_value(waiting, ua.VariantType.String), 4.0)
+                    self.upstream["forwarded"] += 1
         except Exception as exc:
             reason = str(exc).strip() or "Upstream did not answer"
             self._forward_pause_until = time.monotonic() + 10
             self._forward_pause_reason = reason
+            if not sent_current:
+                self._remember_forward(encoded)
             try:
                 async with self._forward_lock:
                     await self._drop_forwarder()
             except Exception:
                 log.exception("could not close the upstream client")
             log.warning("upstream write failed: %s", reason)
+            if not sent_current:
+                return "queued"
             return self._forward_failed(reason)
-        self.upstream["forwarded"] += 1
-        self.upstream["status"] = "Last write succeeded"
+        waiting = len(self._forward_queue)
+        self.upstream["status"] = "Last write succeeded" if not waiting else f"Last write succeeded. {waiting} still waiting"
         try:
             await self._write("Upstream.Status", self.upstream["status"], ua.VariantType.String)
             await self._write(
@@ -576,6 +591,12 @@ class OpcuaBridge:
         except Exception:
             log.exception("could not mirror upstream status")
         return "ok"
+
+    def _remember_forward(self, encoded: str) -> None:
+        if len(self._forward_queue) == self._forward_queue.maxlen:
+            self.upstream["failed"] += 1
+        self._forward_queue.append(encoded)
+        self.upstream["status"] = f"Upstream paused. {len(self._forward_queue)} traps waiting"
 
     def bind_tag_store(self, store) -> None:
         self._tag_store = store
@@ -707,14 +728,26 @@ class OpcuaBridge:
             stations.append([])
         if not any(stations) and snap.get("remotes"):
             stations[0] = list(snap.get("remotes") or [])
+        stale = list(snap.get("stale") or [False, False, False])
         for master, remotes in enumerate(stations[:3], start=1):
-            for number in range(1, REMOTE_TAG_COUNT + 1):
-                remote = remotes[number - 1] if number <= len(remotes) else None
-                if remote is None and number > len(remotes):
+            offline = bool(stale[master - 1]) if master - 1 < len(stale) else False
+            for number, remote in enumerate(remotes[:REMOTE_TAG_COUNT], start=1):
+                if not remote or not remote.get("mac"):
                     continue
+                if offline:
+                    status = ua.StatusCodes.UncertainNoCommunicationLastUsableValue
+                elif remote.get("absent"):
+                    status = ua.StatusCodes.BadOutOfService
+                else:
+                    status = None
                 for name, value, kind in remote_opc_values(remote):
                     try:
-                        await self._write(f"Master{master}.Remote{number}.{name}", value, _TAG_TYPES[kind])
+                        await self._write(
+                            f"Master{master}.Remote{number}.{name}",
+                            value,
+                            _TAG_TYPES[kind],
+                            status,
+                        )
                         written += 1
                     except Exception:
                         log.exception("remote tag write failed for Master%s.Remote%s.%s", master, number, name)
@@ -780,8 +813,16 @@ class OpcuaBridge:
             node = self._reader.get_node(self.node_ids[address])
             return await node.read_value()
 
-    async def _write(self, key: str, value, variant: ua.VariantType) -> None:
-        await self.nodes[key].write_value(value, variant)
+    async def _write(self, key: str, value, variant: ua.VariantType, status=None) -> None:
+        if status is None:
+            await self.nodes[key].write_value(value, variant)
+            return
+        await self.nodes[key].write_value(
+            ua.DataValue(
+                Value=ua.Variant(value, variant),
+                StatusCode=ua.StatusCode(value=status),
+            )
+        )
 
     async def _connect_reader(self) -> None:
         if not self.readback_enabled or self._reader is not None:

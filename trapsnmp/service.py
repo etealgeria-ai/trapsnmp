@@ -243,6 +243,8 @@ class Service:
         for master, remotes in enumerate(stations[:3], start=1):
             for slot in range(1, REMOTE_TAG_COUNT + 1):
                 row = remotes[slot - 1] if slot <= len(remotes) else None
+                if not row or not row.get("mac"):
+                    continue
                 node = f"ns={index};s=Master{master}.Remote{slot}" if index else f"Master{master}.Remote{slot}"
                 if row is not None:
                     row["rssiNode"] = f"{node}.rssi"

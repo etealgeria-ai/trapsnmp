@@ -11,6 +11,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import socket
+import time
 from datetime import datetime, timezone
 
 from pysnmp.hlapi.asyncio import (
@@ -371,6 +373,56 @@ def slot_fields(row: dict | None) -> dict:
     return values
 
 
+def assign_slots(previous: list[dict], incoming: list[dict]) -> list[dict]:
+    """Keep each radio in the slot it already has. A missing radio stays put and is marked absent."""
+    slots: list[dict | None] = []
+    by_mac: dict[str, int] = {}
+    for row in previous:
+        if not row or not row.get("mac"):
+            slots.append(None)
+            continue
+        mac = str(row["mac"])
+        if mac in by_mac:
+            slots.append(None)
+            continue
+        slots.append(dict(row))
+        by_mac[mac] = len(slots) - 1
+    seen: set[str] = set()
+    for row in incoming:
+        mac = str(row.get("mac") or "")
+        if mac and mac in by_mac:
+            current = slots[by_mac[mac]] or {}
+            for key, value in row.items():
+                if value not in (None, ""):
+                    current[key] = value
+            current["absent"] = False
+            slots[by_mac[mac]] = current
+            seen.add(mac)
+            continue
+        placed = None
+        for index, current in enumerate(slots):
+            if current is None or not current.get("mac"):
+                placed = index
+                break
+        if placed is None:
+            if len(slots) >= _MAX_REMOTES:
+                continue
+            slots.append(None)
+            placed = len(slots) - 1
+        fresh = dict(row)
+        fresh["absent"] = False
+        slots[placed] = fresh
+        if mac:
+            by_mac[mac] = placed
+            seen.add(mac)
+    for row in slots:
+        if row and row.get("mac") and str(row["mac"]) not in seen:
+            row["absent"] = True
+    while slots and (slots[-1] is None or not slots[-1].get("mac")):
+        slots.pop()
+    return slots
+
+
 class OrbitMaster:
     def __init__(self, on_update) -> None:
         self.hosts = ["192.168.1.10", "192.168.1.20", "192.168.1.30"]
@@ -379,6 +431,7 @@ class OrbitMaster:
         self.interval = 15
         self.active = [False, False, False]
         self.stations: list[list[dict]] = [[], [], []]
+        self.stale = [False, False, False]
         self.error: str | None = None
         self.updated_at = ""
         self.polling = False
@@ -387,6 +440,7 @@ class OrbitMaster:
         self._task: asyncio.Task | None = None
         self._snmp = None
         self._lock = asyncio.Lock()
+        self._host_ips: dict[str, tuple[float, str]] = {}
 
     @property
     def host(self) -> str:
@@ -403,18 +457,39 @@ class OrbitMaster:
         if self.on_save:
             self.on_save()
 
+    def _host_ip(self, host: str) -> str:
+        if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", host):
+            return host
+        cached = self._host_ips.get(host)
+        now = time.monotonic()
+        if cached is not None and now - cached[0] < 300:
+            return cached[1]
+        try:
+            found = socket.gethostbyname(host)
+        except OSError:
+            found = ""
+        self._host_ips[host] = (now, found)
+        return found
+
+    def _matches_host(self, host: str, source: str) -> bool:
+        if not host or not source:
+            return False
+        if host == source:
+            return True
+        return self._host_ip(host) == source
+
     def station_name(self, source: str) -> str:
         source = (source or "").strip()
         labels = ("GE Master Station 1", "GE Master Station 2", "GE Master Station 3")
         for label, host in zip(labels, self.hosts):
-            if host and host == source:
+            if self._matches_host(host, source):
                 return label
         return ""
 
     def station_index(self, source: str) -> int | None:
         source = (source or "").strip()
         for index, host in enumerate(self.hosts):
-            if host and host == source:
+            if self._matches_host(host, source):
                 return index
         return None
 
@@ -427,11 +502,16 @@ class OrbitMaster:
         if not incoming:
             return None
         current = list(self.stations[index])
-        positions = {str(row.get("mac") or ""): slot for slot, row in enumerate(current) if row.get("mac")}
+        positions = {
+            str(row.get("mac") or ""): slot
+            for slot, row in enumerate(current)
+            if row and row.get("mac")
+        }
         changed: list[tuple[int, dict]] = []
         for row in incoming:
             row["master"] = self.hosts[index]
             row["source"] = source
+            row["absent"] = False
             mac = str(row.get("mac") or "")
             if mac and mac in positions:
                 slot = positions[mac]
@@ -440,9 +520,18 @@ class OrbitMaster:
                     if value not in (None, ""):
                         existing[key] = value
                 changed.append((slot + 1, existing))
-            elif len(current) < _MAX_REMOTES:
+                continue
+            hole = next((slot for slot, item in enumerate(current) if not item or not item.get("mac")), None)
+            if hole is None:
+                if len(current) >= _MAX_REMOTES:
+                    continue
                 current.append(row)
-                changed.append((len(current), row))
+                hole = len(current) - 1
+            else:
+                current[hole] = row
+            if mac:
+                positions[mac] = hole
+            changed.append((hole + 1, row))
         if not changed:
             return None
         self.stations[index] = current
@@ -460,7 +549,7 @@ class OrbitMaster:
 
     @property
     def remotes(self) -> list[dict]:
-        return [row for group in self.stations for row in group]
+        return [row for group in self.stations for row in group if row and row.get("mac")]
 
     @remotes.setter
     def remotes(self, rows: list[dict]) -> None:
@@ -478,9 +567,13 @@ class OrbitMaster:
             "active": list(self.active),
             "polling": self.polling,
             "error": self.error,
+            "stale": list(self.stale),
             "updatedAt": self.updated_at,
-            "count": sum(len(group) for group in self.stations),
-            "masterCounts": [len(group) for group in self.stations],
+            "count": sum(1 for group in self.stations for row in group if row and row.get("mac") and not row.get("absent")),
+            "masterCounts": [
+                sum(1 for row in group if row and row.get("mac") and not row.get("absent"))
+                for group in self.stations
+            ],
             "stations": self.stations,
             "remotes": self.remotes,
             "table": ENTRY,
@@ -567,14 +660,16 @@ class OrbitMaster:
                 errors: list[str] = []
                 for index, host in enumerate(self.hosts):
                     if not host or not self.active[index]:
+                        stations[index] = list(self.stations[index])
                         continue
                     try:
                         binds = await _walk(self._engine(), host, self.port, self.community)
                     except Exception as exc:
                         errors.append(f"{host}: {exc}")
                         stations[index] = list(self.stations[index])
+                        self.stale[index] = True
                         continue
-                    rows: list[dict] = []
+                    incoming: list[dict] = []
                     seen: set[str] = set()
                     for row in rows_from_binds(binds):
                         row["master"] = host
@@ -583,10 +678,11 @@ class OrbitMaster:
                             continue
                         if mac:
                             seen.add(mac)
-                        rows.append(row)
-                        if len(rows) >= _MAX_REMOTES:
+                        incoming.append(row)
+                        if len(incoming) >= _MAX_REMOTES:
                             break
-                    stations[index] = rows
+                    stations[index] = assign_slots(self.stations[index], incoming)
+                    self.stale[index] = False
                 if any(stations) or not errors:
                     self.stations = stations
                 error = "; ".join(errors)[:300]

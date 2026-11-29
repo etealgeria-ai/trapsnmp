@@ -38,6 +38,8 @@ _REMOTE_FIELDS = (
     "alarmed",
     "oid",
     "master",
+    "source",
+    "absent",
     "txPackets",
     "txBytes",
     "rxPackets",
@@ -219,12 +221,14 @@ def save(service) -> None:
         parser[f"opc.user.{name}"] = {"password": password}
     for master_index, rows in enumerate(service.radios.stations, start=1):
         for index, row in enumerate(rows, start=1):
+            if not row or not row.get("mac"):
+                continue
             section = {}
             for key in _REMOTE_FIELDS:
                 value = row.get(key)
                 if value is None or value == "":
                     continue
-                if key == "alarmed":
+                if key in ("alarmed", "absent"):
                     section[key] = "true" if value else "false"
                 else:
                     section[key] = str(value)
@@ -390,25 +394,35 @@ def _apply(service, parser: configparser.ConfigParser) -> None:
                 legacy.append((int(section.split(".", 1)[1]), section))
             except ValueError:
                 continue
-    for master_index, _remote_index, section in sorted(slots):
+    groups: list[list] = [[], [], []]
+    for master_index, remote_index, section in sorted(slots):
         row = _remote_row(parser[section])
-        if row and len(loaded[master_index - 1]) < _MAX_REMOTES:
-            loaded[master_index - 1].append(row)
-    if not any(loaded):
+        if not row or remote_index < 1 or remote_index > _MAX_REMOTES:
+            continue
+        group = groups[master_index - 1]
+        while len(group) < remote_index:
+            group.append(None)
+        group[remote_index - 1] = row
+    loaded = groups
+    if not any(row for group in loaded for row in group if row):
         for _index, section in sorted(legacy):
             row = _remote_row(parser[section])
             if row and len(loaded[0]) < _MAX_REMOTES:
                 loaded[0].append(row)
-    if loaded[0]:
+    if any(row for row in loaded[0] if row):
         hosts = list(service.radios.hosts)
         if hosts and hosts[0]:
             for row in loaded[0]:
+                if not row:
+                    continue
                 if not row.get("master"):
                     row["master"] = hosts[0]
                 row["source"] = hosts[0]
     service.radios.stations = loaded
     for master_index, rows in enumerate(loaded, start=1):
         for row in rows:
+            if not row:
+                continue
             stats = {}
             for key in ("txPackets", "txBytes", "rxPackets", "rxBytes", "txError", "rxError", "txDrop", "rxDrop"):
                 if key in row:
@@ -423,7 +437,7 @@ def _remote_row(item) -> dict:
         if key not in item:
             continue
         raw = item.get(key, "")
-        if key == "alarmed":
+        if key == "alarmed" or key == "absent":
             row[key] = _bool(raw)
         elif key in _REMOTE_INTS:
             row[key] = _int(raw, 0)
