@@ -668,26 +668,8 @@ class OrbitMaster:
         full = occupied >= _MAX_REMOTES
         self.full[index] = full
         if full and not self._full_logged[index]:
-            log.warning("GE Master Station %s has 255 radios. Release a slot before another MAC can be stored.", index + 1)
+            log.warning("GE Master Station %s already has 255 MAC addresses. Another radio was not stored.", index + 1)
         self._full_logged[index] = full
-
-    def release_slot(self, master: int, slot: int) -> dict:
-        if not 0 <= int(master) <= 2:
-            raise ValueError("Choose GE Master Station 1, 2, or 3.")
-        master = int(master)
-        slot = int(slot)
-        if not 1 <= slot <= _MAX_REMOTES:
-            raise ValueError("Choose a remote from 1 to 255.")
-        group = self.stations[master]
-        if slot > len(group) or not group[slot - 1] or not group[slot - 1].get("mac"):
-            raise ValueError(f"Remote{slot} is already empty.")
-        released = group[slot - 1]
-        group[slot - 1] = None
-        while group and (group[-1] is None or not group[-1].get("mac")):
-            group.pop()
-        self._note_full(master)
-        self._save()
-        return released
 
     def _ensure_loop(self) -> None:
         if self.enabled:

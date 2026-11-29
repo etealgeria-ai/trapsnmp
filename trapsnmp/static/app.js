@@ -853,11 +853,9 @@ function renderRadios(radios) {
     const ips = radios.hosts || [];
     const tabIndex = tab === "Master2" ? 1 : tab === "Master3" ? 2 : 0;
     const source = ips[tabIndex] || "not set";
-    const full = radios.full || [false, false, false];
-    const fullNote = full[tabIndex] ? " This master is full. Release a slot before another radio can be stored." : "";
     status.textContent = radios.error
       ? `${radios.error} · ${when}`
-      : `${tab} reads SNMP traps from ${source}. ${summary}. ${when}${fullNote}`;
+      : `${tab} reads SNMP traps from ${source}. ${summary}. ${when}`;
   }
   const note = document.getElementById("radio-note");
   if (note) note.textContent = radios.enabled ? `Polling every ${radios.interval}s` : "";
@@ -879,7 +877,7 @@ function renderRadios(radios) {
     body.innerHTML = slots.length
       ? slots.map((row, index) => `
           <tr>
-            <td class="oid">${esc(String(row.tag || "").split(".").pop())}${row.remote_mac ? ` <button type="button" class="ghost" data-release="${esc(tab)}" data-slot="${index + 1}">Release</button>` : ""}</td>
+            <td class="oid">${esc(String(row.tag || "").split(".").pop())}</td>
             ${RADIO_COLUMNS.map(([key]) => {
               const colored = key === "rssi" || key === "down" ? `rssi ${rssiClass(row[key])}` : "";
               const mono = key === "oid" || key === "remote_mac" || key === "remote_ip" ? "oid" : "";
@@ -919,26 +917,6 @@ document.getElementById("radio-tabs")?.addEventListener("click", (event) => {
   if (!button) return;
   state.radioTab = button.dataset.radioTab;
   if (state.view === "radios") tick();
-});
-
-document.getElementById("radio-rows")?.addEventListener("click", async (event) => {
-  const button = event.target.closest("[data-release]");
-  if (!button) return;
-  const master = button.dataset.release === "Master2" ? 1 : button.dataset.release === "Master3" ? 2 : 0;
-  const slot = Number(button.dataset.slot);
-  try {
-    const response = await fetch("/api/radios", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "release", master, slot }),
-    });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(body.error || "Could not release the slot");
-    setBench(`Released Remote${slot}.`);
-    await tick();
-  } catch (err) {
-    setBench(err.message, true);
-  }
 });
 
 document.getElementById("radio-form")?.addEventListener("click", async (event) => {

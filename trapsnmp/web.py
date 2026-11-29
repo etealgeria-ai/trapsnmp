@@ -470,12 +470,6 @@ async def handle_radios(request: web.Request) -> web.Response:
         if action == "station":
             service.radios.set_active(int(body.get("index")), bool(body.get("active")))
             await service.release_radio_tags()
-        elif action == "release":
-            master = int(body.get("master"))
-            slot = int(body.get("slot"))
-            released = service.radios.release_slot(master, slot)
-            if service.opc.ready:
-                await service.opc.mark_master(master + 1, [None] * (slot - 1) + [released], "bad")
         elif action in ("save", "poll"):
             raw_active = body.get("active")
             active = raw_active if isinstance(raw_active, list) else None
