@@ -34,7 +34,7 @@
 
     <nav class="nav" aria-label="Console">
       <button type="button" class="nav-btn active" data-view="monitor" aria-selected="true">Monitor</button>
-      <button type="button" class="nav-btn" data-view="send" aria-selected="false">Send</button>
+      <button type="button" class="nav-btn" data-view="send" aria-selected="false">Simulation</button>
       <button type="button" class="nav-btn" data-view="access" aria-selected="false">Access</button>
       <button type="button" class="nav-btn" data-view="agent" aria-selected="false">Agent</button>
       <button type="button" class="nav-btn" data-view="config" aria-selected="false">Config</button>
@@ -87,7 +87,7 @@
           </div>
           <p class="hint">Newest first. Select one to see its varbinds.</p>
           <div class="feed" id="feed">
-            <p class="empty">No traps yet. Use Send to put one on the wire.</p>
+            <p class="empty">No traps yet. Use Simulation to put one on the wire.</p>
           </div>
         </section>
         <section class="panel" aria-labelledby="detail-title">
@@ -119,19 +119,20 @@
       <section class="panel">
         <div class="panel-head">
           <p class="index">01</p>
-          <h2>Send a trap</h2>
+          <h2>Simulation</h2>
         </div>
-        <p class="hint" id="snmp-note">The bench sends a real UDP trap into the same receiver agents use.</p>
-        <div class="presets" id="presets"><!--PRESETS--></div>
-        <h3 class="subhead">GE MDS LN</h3>
-        <p class="hint">Simulated from MDS-IF-LN-MIB. The trap OID is the status object that changed, and the varbinds are the columns from that file.</p>
-        <div class="presets" id="ge-presets"><!--GE-PRESETS--></div>
         <h3 class="subhead">RSSI sine</h3>
         <p class="hint">One timer steps Remote1 through Remote255 on Master1 through Master7 every 10 seconds. Each master is simulated from its own station address. RSSI is the shared sine, −75 ± 15 dBm, plus a random ±8 dBm.</p>
         <div class="actions">
           <button type="button" class="primary" id="sine-toggle">Start RSSI sine</button>
         </div>
         <p class="note" id="sine-note">Stopped.</p>
+        <h3 class="subhead">Send a trap</h3>
+        <p class="hint" id="snmp-note">The bench sends a real UDP trap into the same receiver agents use.</p>
+        <div class="presets" id="presets"><!--PRESETS--></div>
+        <h3 class="subhead">GE MDS LN</h3>
+        <p class="hint">Simulated from MDS-IF-LN-MIB. The trap OID is the status object that changed, and the varbinds are the columns from that file.</p>
+        <div class="presets" id="ge-presets"><!--GE-PRESETS--></div>
         <p class="note" id="bench-note" role="status"></p>
         <h3 class="subhead">Custom trap</h3>
         <form id="custom-form">

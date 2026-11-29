@@ -42,7 +42,7 @@ The built-in SNMP agent answers Get, GetNext, GetBulk, and Set on UDP 1161 when 
 
 The Radios page polls a GE Orbit LN master (`mIfLnStatusConnRemTable`) and writes each connected radio into `Remote1` through `Remote255`. Every remote has `down`, `if_index`, `master`, `oid`, and one tag per column of `mIfLnStatusConnRemEntry` in MDS-IF-LN-MIB. The same poll also writes `Ln1` through `Ln4` from `mIfLnStatusEntry` and `Endpoint1` through `Endpoint1024` from `mIfLnStatusEndpointEntry`. An endpoint keeps the Endpoint slot of its MAC address, and a remote keeps its Remote slot. The slot does not move when it disconnects, reconnects, the gateway restarts, or the master IP address changes. A slot that already has a MAC is never given to another radio, even when all 255 remote slots or all 1024 endpoint slots are in use. A new MAC that does not fit raises an alarm and is not stored. Simulated MACs from the RSSI sine and from a localhost master are not written into those slots. The display name drops the `mIfLnStatusConnRem`, `mIfLnStatusEndpoint`, or `mIfLn` prefix. The node path keeps the MIB name. The master IP, community, port, and poll interval are set on the Config page.
 
-The Send page can simulate those columns for Remote1 through Remote255 on one RSSI sine wave, with a random offset per remote. The wave period is 30 seconds and the step is 10 seconds. It stays stopped until you start it.
+The Simulation page can simulate those columns for Remote1 through Remote255 on one RSSI sine wave, with a random offset per remote. The wave period is 30 seconds and the step is 10 seconds. It stays stopped until you start it.
 
 ## OPC UA security
 
@@ -70,7 +70,7 @@ Chrome shows **Not secure** until Windows trusts the trapsnmp authority. Allowin
 
 The address bar then shows the lock. The authority is valid for 15 years, and so is the server certificate it signs.
 
-The RSSI sine stays stopped at startup. Start it from the Send page. Each step is 10 seconds.
+The RSSI sine stays stopped at startup. Start it from the Simulation page. Each step is 10 seconds.
 
 ## Running continuously
 

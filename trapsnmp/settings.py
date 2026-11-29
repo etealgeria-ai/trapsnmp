@@ -395,7 +395,7 @@ def _apply(service, parser: configparser.ConfigParser) -> None:
         if 1 <= port <= 65535:
             service.console_port = port
     # A [sine] section from an older file is ignored. The RSSI sine starts
-    # stopped and is started from the Send page.
+    # stopped and is started from the Simulation page.
     opc_users: dict[str, str] = {}
     for section in parser.sections():
         if section.startswith("opc.user."):
