@@ -67,9 +67,15 @@ def _node_path(key: str) -> str:
     if key.startswith("Recent.") and key.count(".") >= 2:
         _folder, slot, name = key.split(".", 2)
         return f"/Objects/trapsnmp/Recent/Slot{slot}/{name}"
-    if key.startswith("Master") and key.split(".", 1)[0] in ("Master1", "Master2", "Master3") and ".Remote" in key:
-        master, remote, name = key.split(".", 2)
-        return f"/Objects/trapsnmp/Radios/{master}/Remotes/{remote}/{name}"
+    if key.startswith("Master") and key.split(".", 1)[0] in ("Master1", "Master2", "Master3") and key.count(".") >= 2:
+        master, child, name = key.split(".", 2)
+        if child.startswith("Remote"):
+            return f"/Objects/trapsnmp/Radios/{master}/Remotes/{child}/{name}"
+        if child.startswith("Ln"):
+            return f"/Objects/trapsnmp/Radios/{master}/Ln/{child}/{name}"
+        if child.startswith("Endpoint"):
+            return f"/Objects/trapsnmp/Radios/{master}/Endpoints/{child}/{name}"
+        return f"/Objects/trapsnmp/Radios/{master}/{child}/{name}"
     if key.startswith("Remote") and key[6:7].isdigit() and "." in key:
         folder, name = key.split(".", 1)
         return f"/Objects/trapsnmp/Radios/{folder}/{name}"
@@ -230,8 +236,9 @@ class OpcuaBridge:
             await add_var(radios, "Radios.Error", "Error", "", ua.VariantType.String)
             for master in range(1, 4):
                 parent = await radios.add_object(ua.NodeId(f"Master{master}", idx), f"Master{master}")
+                ln = await parent.add_object(ua.NodeId(f"Master{master}.Ln", idx), "Ln")
                 for number in range(1, LN_SLOTS + 1):
-                    await add_table(parent, f"Master{master}.Ln{number}", f"Ln{number}", STATUS_COLUMNS)
+                    await add_table(ln, f"Master{master}.Ln{number}", f"Ln{number}", STATUS_COLUMNS)
                 for number in range(1, ENDPOINT_SLOTS + 1):
                     await add_table(parent, f"Master{master}.Endpoint{number}", f"Endpoint{number}", ENDPOINT_COLUMNS)
                 remotes = await parent.add_object(ua.NodeId(f"Master{master}.Remotes", idx), "Remotes")
@@ -471,10 +478,10 @@ class OpcuaBridge:
             folders = ["Master1", "Master2", "Master3"]
             keys = [key for key in self.nodes if key.startswith("Radios.")]
         elif folder in ("Master1", "Master2", "Master3"):
-            folders = (
-                [f"Ln{number}" for number in range(1, LN_SLOTS + 1)]
-                + ["Endpoints", "Remotes"]
-            )
+            folders = ["Ln", "Endpoints", "Remotes"]
+            keys = []
+        elif folder in ("Master1.Ln", "Master2.Ln", "Master3.Ln"):
+            folders = [f"Ln{number}" for number in range(1, LN_SLOTS + 1)]
             keys = []
         elif folder in ("Master1.Endpoints", "Master2.Endpoints", "Master3.Endpoints"):
             folders = [f"Endpoint{number}" for number in range(1, ENDPOINT_SLOTS + 1)]

@@ -769,8 +769,11 @@ function opcTree() {
       for (const name of ["Master1", "Master2", "Master3"]) {
         parts.push(button(name, name, "master", true));
         if (open[name]) {
-          for (let index = 1; index <= 4; index += 1) {
-            parts.push(button(`${name}.Ln${index}`, `Ln${index}`, "remote", false));
+          parts.push(button(`${name}.Ln`, "Ln", "master", true));
+          if (open[`${name}.Ln`]) {
+            for (let index = 1; index <= 4; index += 1) {
+              parts.push(button(`${name}.Ln${index}`, `Ln${index}`, "remote", false));
+            }
           }
           parts.push(button(`${name}.Endpoints`, "Endpoints", "master", true));
           if (open[`${name}.Endpoints`]) {
@@ -846,6 +849,9 @@ if (!window.__trapsnmpOpcTree) {
       Master1: !!document.querySelector('#opc-tree [data-opc="Master1.Remotes"]'),
       Master2: !!document.querySelector('#opc-tree [data-opc="Master2.Remotes"]'),
       Master3: !!document.querySelector('#opc-tree [data-opc="Master3.Remotes"]'),
+      "Master1.Ln": !!document.querySelector('#opc-tree [data-opc="Master1.Ln1"]'),
+      "Master2.Ln": !!document.querySelector('#opc-tree [data-opc="Master2.Ln1"]'),
+      "Master3.Ln": !!document.querySelector('#opc-tree [data-opc="Master3.Ln1"]'),
       "Master1.Endpoints": !!document.querySelector('#opc-tree [data-opc="Master1.Endpoint1"]'),
       "Master2.Endpoints": !!document.querySelector('#opc-tree [data-opc="Master2.Endpoint1"]'),
       "Master3.Endpoints": !!document.querySelector('#opc-tree [data-opc="Master3.Endpoint1"]'),
