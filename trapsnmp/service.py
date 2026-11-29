@@ -773,17 +773,26 @@ class Service:
             "varbindsJson": json.dumps(varbinds, separators=(",", ":")),
         }
         station = self.radios.station_name(record["source"])
-        if station:
-            record["masterStation"] = station
-            record["message"] = f"{name} from {station} ({record['source']})"
-            changed = self.radios.apply_trap(
-                record["source"],
-                [(item["oid"], item["value"]) for item in varbinds],
-            )
-            if changed and self.opc.ready:
-                master_number, updates = changed
+        labels = []
+        for master_number, updates in self.radios.apply_trap(
+            record["source"],
+            [(item["oid"], item["value"]) for item in varbinds],
+        ):
+            names = ("GE Master Station 1", "GE Master Station 2", "GE Master Station 3")
+            record["masterStation"] = names[master_number - 1]
+            for slot, row in updates:
+                mac = row.get("mac") or ""
+                record["remoteMac"] = mac
+                record["remoteSlot"] = f"Master{master_number}.Remote{slot}"
+                labels.append(f"Master{master_number}.Remote{slot}" + (f" {mac}" if mac else ""))
+            if self.opc.ready:
                 await self.opc.write_station_updates(master_number, updates)
                 self.persist(remotes_only=True)
+        if labels:
+            record["message"] = f"{name} for {', '.join(labels)} ({record['source'] or 'unknown'})"
+        elif station:
+            record["masterStation"] = station
+            record["message"] = f"{name} from {station} ({record['source']})"
         history = [record, *list(self.traps)]
         published = await self.opc.publish(record, history, self.counts)
         public = {key: value for key, value in record.items() if key not in ("received", "varbindsJson")}

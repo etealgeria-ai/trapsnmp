@@ -818,53 +818,98 @@ class OrbitMaster:
                 return index
         return None
 
-    def apply_trap(self, source: str, binds: list[tuple[str, object]]) -> tuple[int, list[tuple[int, dict]]] | None:
-        """Update one master from a trap. The source IP selects the master."""
-        index = self.station_index(source)
-        if index is None or not self.active[index]:
+    def find_mac(self, mac: str) -> tuple[int, int] | None:
+        """Return the master index and slot of a MAC that already has a remote."""
+        wanted = _as_mac(mac) or str(mac or "").strip().upper()
+        if not wanted:
             return None
-        incoming = rows_from_binds([(str(oid).lstrip("."), value) for oid, value in binds])
+        for index, rows in enumerate(self.stations):
+            for slot, row in enumerate(rows):
+                if row and _as_mac(row.get("mac")) == wanted:
+                    return index, slot
+        return None
+
+    def _macs_in_trap(self, binds: list[tuple[str, object]]) -> list[dict]:
+        rows = rows_from_binds([(str(oid).lstrip("."), value) for oid, value in binds])
+        seen = {str(row.get("mac") or "") for row in rows if row.get("mac")}
+        for _oid, value in binds:
+            mac = _as_mac(value)
+            if mac and mac not in seen:
+                seen.add(mac)
+                rows.append({"mac": mac})
+        return rows
+
+    def apply_trap(self, source: str, binds: list[tuple[str, object]]) -> list[tuple[int, list[tuple[int, dict]]]]:
+        """Update remotes from a trap. The source IP selects a master, and a known MAC selects its slot."""
+        incoming = self._macs_in_trap(binds)
         if not incoming:
-            return None
-        current = list(self.stations[index])
-        positions = {
-            str(row.get("mac") or ""): slot
-            for slot, row in enumerate(current)
-            if row and row.get("mac")
-        }
-        changed: list[tuple[int, dict]] = []
+            return []
+        source_index = self.station_index(source)
+        grouped: dict[int, list[dict]] = {}
         for row in incoming:
-            row["master"] = self.hosts[index]
-            row["source"] = source
-            row["absent"] = False
             mac = str(row.get("mac") or "")
-            if mac and mac in positions:
-                slot = positions[mac]
-                existing = current[slot]
-                for key, value in row.items():
-                    if value not in (None, ""):
-                        existing[key] = value
-                changed.append((slot + 1, existing))
+            owner = self.find_mac(mac) if mac else None
+            if owner is not None:
+                index = owner[0]
+            elif source_index is not None and len(row) > 1:
+                index = source_index
+            else:
                 continue
-            hole = next((slot for slot, item in enumerate(current) if not item or not item.get("mac")), None)
-            if hole is None and len(current) < _MAX_REMOTES:
-                current.append(None)
-                hole = len(current) - 1
-            if hole is None:
-                self._note_full(index)
+            if not self.active[index]:
                 continue
-            current[hole] = row
-            if mac:
+            grouped.setdefault(index, []).append(row)
+        results: list[tuple[int, list[tuple[int, dict]]]] = []
+        for index, rows in grouped.items():
+            current = list(self.stations[index])
+            positions = {
+                _as_mac(row.get("mac")) or str(row.get("mac") or ""): slot
+                for slot, row in enumerate(current)
+                if row and row.get("mac")
+            }
+            changed: list[tuple[int, dict]] = []
+            added = False
+            for row in rows:
+                row["master"] = self.hosts[index]
+                row["source"] = source
+                row["absent"] = False
+                mac = _as_mac(row.get("mac")) or str(row.get("mac") or "")
+                if mac and mac in positions:
+                    slot = positions[mac]
+                    existing = dict(current[slot] or {})
+                    for key, value in row.items():
+                        if value not in (None, ""):
+                            existing[key] = value
+                    existing["absent"] = False
+                    current[slot] = existing
+                    changed.append((slot + 1, existing))
+                    continue
+                if not mac or len(row) <= 1:
+                    continue
+                hole = next((slot for slot, item in enumerate(current) if not item or not item.get("mac")), None)
+                if hole is None and len(current) < _MAX_REMOTES:
+                    current.append(None)
+                    hole = len(current) - 1
+                if hole is None:
+                    absent = next((slot for slot, item in enumerate(current) if item and item.get("absent")), None)
+                    if absent is None:
+                        self._note_full(index)
+                        continue
+                    hole = absent
+                current[hole] = row
                 positions[mac] = hole
-            changed.append((hole + 1, row))
-            self._note_full(index)
-            self._save()
-        if not changed:
-            return None
-        self.stations[index] = current
-        self.updated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        self.error = None
-        return index + 1, changed
+                changed.append((hole + 1, row))
+                added = True
+                self._note_full(index)
+            if not changed:
+                continue
+            self.stations[index] = current
+            if added:
+                self._save()
+            results.append((index + 1, changed))
+        if results:
+            self.updated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            self.error = None
+        return results
 
     @property
     def enabled(self) -> bool:
