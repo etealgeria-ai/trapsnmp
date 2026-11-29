@@ -27,6 +27,7 @@ from trapsnmp.catalog import PRESETS
 from trapsnmp.radios import is_loopback
 from trapsnmp.service import Service
 from trapsnmp.settings import data_dir
+from trapsnmp.snmp_in import trap_candidates
 
 log = logging.getLogger("trapsnmp.web")
 
@@ -386,6 +387,28 @@ async def handle_inject(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "trap": record})
 
 
+async def handle_trap_port(request: web.Request) -> web.Response:
+    service: Service = request.app["service"]
+    try:
+        body = await request.json()
+        port = int(body.get("port"))
+        trap_candidates(port)
+    except (ValueError, TypeError, AttributeError) as exc:
+        return _json_error(str(exc) or "Trap port must be a number.")
+    except Exception:
+        return _json_error("Expected JSON.", 400)
+    service.trap_port = port
+    service.persist()
+    listening = service.snmp.port
+    restart = bool(service.snmp.listening and listening != port)
+    return web.json_response({
+        "ok": True,
+        "trapPort": port,
+        "listening": listening,
+        "restart": restart,
+    })
+
+
 async def handle_community(request: web.Request) -> web.Response:
     service: Service = request.app["service"]
     try:
@@ -607,6 +630,7 @@ async def serve(service: Service) -> None:
     app.router.add_post("/api/opc-user", handle_opc_user)
     app.router.add_post("/api/inject", handle_inject)
     app.router.add_post("/api/community", handle_community)
+    app.router.add_post("/api/trap-port", handle_trap_port)
     app.router.add_post("/api/user", handle_user)
     app.router.add_post("/api/diag", handle_diag)
     app.router.add_post("/api/agent", handle_agent)

@@ -98,6 +98,18 @@ def _text(value) -> str:
     return str(value)
 
 
+def trap_candidates(port: int) -> tuple[int, ...]:
+    """Ports the trap receiver may bind. UDP 161 is never one of them."""
+    number = int(port)
+    if number == 161:
+        raise ValueError("UDP 161 is reserved for the SNMP agent and for polling. Use 162, 1162, or another port.")
+    if not 1 <= number <= 65535:
+        raise ValueError("Trap port must be from 1 to 65535.")
+    if number == 162:
+        return (162, 1162)
+    return (number,)
+
+
 def _pick_udp_port(candidates: tuple[int, ...]) -> int:
     last_error = "no candidate"
     for port in candidates:
@@ -139,8 +151,10 @@ class SnmpTrapIn:
             log.error(self.error)
             return
         self.port = port
-        if port != 162:
-            self.note = f"UDP 162 was not free, so traps are accepted on UDP {port}."
+        if port != ports[0]:
+            self.note = f"UDP {ports[0]} was not free, so traps are accepted on UDP {port}."
+        else:
+            self.note = ""
         try:
             snmp_engine = engine.SnmpEngine()
             transport = udp.UdpTransport().openServerMode(("0.0.0.0", port))

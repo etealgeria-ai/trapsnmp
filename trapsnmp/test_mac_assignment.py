@@ -380,6 +380,21 @@ def test_endpoint_walk_holds_every_column() -> None:
     assert cap > 255 * 30
 
 
+def test_trap_port_candidates() -> None:
+    from trapsnmp.snmp_in import trap_candidates
+
+    assert trap_candidates(162) == (162, 1162)
+    assert trap_candidates(1162) == (1162,)
+    assert trap_candidates(10162) == (10162,)
+    assert 161 not in trap_candidates(162)
+    try:
+        trap_candidates(161)
+    except ValueError as exc:
+        assert "161" in str(exc)
+    else:
+        raise AssertionError("UDP 161 was accepted as a trap port")
+
+
 if __name__ == "__main__":
     test_complete_poll_marks_missing_absent_and_a_trap_does_not()
     test_trap_during_poll_is_not_overwritten()
@@ -399,4 +414,5 @@ if __name__ == "__main__":
     test_masters_poll_independently()
     test_the_same_master_does_not_overlap()
     test_endpoint_walk_holds_every_column()
+    test_trap_port_candidates()
     print("mac assignment checks passed")

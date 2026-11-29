@@ -22,7 +22,7 @@ from trapsnmp.opcua_out import NS_URI, REMOTE_TAG_COUNT, OpcuaBridge
 from trapsnmp.pki import RENEW_DAYS
 from trapsnmp.settings import ini_path, load as load_settings
 from trapsnmp.settings import save as save_settings
-from trapsnmp.snmp_in import SnmpTrapIn
+from trapsnmp.snmp_in import SnmpTrapIn, trap_candidates
 from trapsnmp.tasks import spawn
 from trapsnmp.win_service import apply as apply_windows_service
 from trapsnmp.win_service import status as windows_service_status
@@ -126,6 +126,7 @@ class Service:
         self.started_at = datetime.now(timezone.utc)
         self.console_password = "P@ssw0rd"
         self.console_port = 8888
+        self.trap_port = 162
         load_settings(self)
         self._allow_master_traps()
         self.radios.on_save = self.persist
@@ -181,7 +182,7 @@ class Service:
         if self._started:
             return
         self._started = True
-        await self.snmp.start()
+        await self.snmp.start(trap_candidates(getattr(self, "trap_port", 162) or 162))
         if self.agent.active:
             await self.agent.start()
         else:
@@ -476,6 +477,7 @@ class Service:
             "snmp": {
                 "listening": self.snmp.listening,
                 "port": self.snmp.port,
+                "trapPort": int(getattr(self, "trap_port", 162) or 162),
                 "note": self.snmp.note,
                 "communities": list(self.snmp.communities),
                 "users": [dict(item) for item in self.snmp.users],

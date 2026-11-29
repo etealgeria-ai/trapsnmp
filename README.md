@@ -18,7 +18,7 @@ python -m trapsnmp
 ```
 
 - Console: `http://127.0.0.1:8888/` and `https://127.0.0.1:8888/` — sign in with password `P@ssw0rd`. Yokogawa CI Server already uses TCP 8080 and 8443 (CI Portal / CI View) and TCP 443 and 80, so the console stays on 8888. Set `TRAPSNMP_PORT`, or `port` under `[console]` in `data/trapsnmp.ini`, only if 8888 is also taken. Do not use 8080, 8443, 80, or 443.
-- SNMP traps: UDP 162, then UDP 1162 if 162 is taken. UDP 161 is left for SNMP polling and the local agent. Point each GE master trap destination at this port.
+- SNMP traps: UDP 162 by default, then UDP 1162 if 162 is taken. Set another listen port on the Access page (saved as `trap_port` under `[snmp]`). UDP 161 is not used for traps. Point each GE master trap destination at the port shown in the status line. A new port is used the next time the gateway starts.
 - OPC UA: `opc.tcp://127.0.0.1:4840/trapsnmp/`
 - Namespace: `urn:trapsnmp:snmp`
 

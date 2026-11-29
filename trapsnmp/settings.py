@@ -173,7 +173,10 @@ def save(service) -> None:
     if getattr(service, "_loading", False):
         return
     parser = _parser()
-    parser["snmp"] = {"communities": ", ".join(service.snmp.communities)}
+    parser["snmp"] = {
+        "communities": ", ".join(service.snmp.communities),
+        "trap_port": str(getattr(service, "trap_port", 162) or 162),
+    }
     for user in service.snmp.users:
         parser[f"v3.{user['name']}"] = {
             "level": user.get("level", ""),
@@ -300,6 +303,11 @@ def _apply(service, parser: configparser.ConfigParser) -> None:
         names = [item.strip() for item in parser["snmp"].get("communities", "").split(",") if item.strip()]
         if names:
             service.snmp.communities = names
+        raw_port = parser["snmp"].get("trap_port", "").strip()
+        if raw_port:
+            port = _int(raw_port, 162)
+            if port != 161 and 1 <= port <= 65535:
+                service.trap_port = port
     users = []
     for section in parser.sections():
         if not section.startswith("v3."):

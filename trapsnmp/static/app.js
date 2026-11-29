@@ -104,6 +104,14 @@ function render(data) {
     chips.innerHTML = (snmp.communities || []).map((name) => `<span class="chip">${esc(name)}</span>`).join("");
   }
   renderUsers(snmp.users || []);
+  const trapPort = document.getElementById("trap-port");
+  if (trapPort && document.activeElement !== trapPort) trapPort.value = snmp.trapPort || 162;
+  const trapNote = document.getElementById("trap-port-note");
+  if (trapNote) {
+    trapNote.textContent = snmp.listening
+      ? `Listening on UDP ${snmp.port}. Saved port is ${snmp.trapPort || snmp.port}. UDP 161 is not used for traps.`
+      : "UDP 162, or UDP 1162 if 162 is busy. UDP 161 is left for the agent and for polling.";
+  }
 
   document.getElementById("opc-endpoint").textContent = opc.ready ? opc.endpoint : (opc.error || "Starting");
   const clients = document.getElementById("opc-clients");
@@ -491,6 +499,18 @@ document.getElementById("feed").addEventListener("click", (event) => {
   if (!button) return;
   state.selected = Number(button.dataset.id);
   if (window.__trapsnmp) render(window.__trapsnmp);
+});
+
+document.getElementById("trap-port-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = event.currentTarget.elements.port;
+  try {
+    const body = await post("/api/trap-port", { port: Number(input.value) });
+    setBench(body.restart ? `Saved UDP ${body.trapPort}. Restart the gateway to listen on it.` : `Trap port saved as UDP ${body.trapPort}.`);
+    await tick();
+  } catch (err) {
+    setBench(err.message, true);
+  }
 });
 
 document.getElementById("community-form").addEventListener("submit", async (event) => {

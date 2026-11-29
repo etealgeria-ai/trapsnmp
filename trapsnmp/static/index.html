@@ -175,6 +175,14 @@
             <h2 id="community-title">Communities</h2>
           </div>
           <p class="hint">SNMPv1 and SNMPv2c traps must use one of these community strings.</p>
+          <form class="inline" id="trap-port-form">
+            <label class="field grow">
+              <span>Trap listen port</span>
+              <input name="port" id="trap-port" type="number" min="1" max="65535" value="162" />
+            </label>
+            <button type="submit" class="ghost">Save port</button>
+          </form>
+          <p class="hint" id="trap-port-note">UDP 162, or UDP 1162 if 162 is busy. UDP 161 is left for the agent and for polling. A different port is used the next time the gateway starts.</p>
           <div class="chips" id="communities" aria-label="Allowed communities"></div>
           <form class="inline" id="community-form">
             <label class="field grow">
@@ -665,6 +673,6 @@
         <p class="hint">Chrome says Not secure because Windows does not trust this console. The https download is blocked while the warning is still there. Open <a href="http://127.0.0.1:8888/trust-windows.bat">http://127.0.0.1:8888/trust-windows.bat</a>, right-click the file, choose Run as administrator, then quit Chrome completely.</p>
       </form>
     </div>
-    <script src="/static/app.js?v=23"></script>
+    <script src="/static/app.js?v=24"></script>
   </body>
 </html>
