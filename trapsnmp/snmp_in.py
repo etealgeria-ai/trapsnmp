@@ -131,7 +131,7 @@ class SnmpTrapIn:
         self.dropped = 0
         self._clones: OrderedDict[tuple[bytes, bytes], None] = OrderedDict()
 
-    async def start(self, ports: tuple[int, ...] = (161, 162, 1162)) -> None:
+    async def start(self, ports: tuple[int, ...] = (162, 1162)) -> None:
         try:
             port = _pick_udp_port(ports)
         except OSError as exc:
@@ -139,10 +139,8 @@ class SnmpTrapIn:
             log.error(self.error)
             return
         self.port = port
-        if port == 162:
-            self.note = "UDP 161 was not free, so traps are accepted on UDP 162."
-        elif port != 161:
-            self.note = f"UDP 161 and 162 were not free, so traps are accepted on UDP {port}."
+        if port != 162:
+            self.note = f"UDP 162 was not free, so traps are accepted on UDP {port}."
         try:
             snmp_engine = engine.SnmpEngine()
             transport = udp.UdpTransport().openServerMode(("0.0.0.0", port))

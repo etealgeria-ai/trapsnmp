@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import time
 from collections import deque
 from datetime import datetime, timezone
@@ -27,6 +28,39 @@ from trapsnmp.radios import (
 from trapsnmp.trap_tags import startup_nodes
 
 log = logging.getLogger("trapsnmp.opcua")
+UPSTREAM_QUEUE_LIMIT = 32
+
+
+def upstream_queue_path():
+    from trapsnmp.settings import ini_path
+
+    return ini_path().with_name("upstream-queue.json")
+
+
+def load_upstream_queue(path=None, limit: int = UPSTREAM_QUEUE_LIMIT) -> list[str]:
+    target = path or upstream_queue_path()
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeError):
+        return []
+    if not isinstance(raw, list):
+        return []
+    return [item for item in raw if isinstance(item, str)][-limit:]
+
+
+def save_upstream_queue(items, path=None) -> None:
+    target = path or upstream_queue_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_suffix(".json.tmp")
+    payload = json.dumps(list(items)[-UPSTREAM_QUEUE_LIMIT:], separators=(",", ":"))
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(payload)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, target)
+    os.chmod(target, 0o600)
 
 _TAG_TYPES = {
     "bool": ua.VariantType.Boolean,
@@ -124,7 +158,7 @@ class OpcuaBridge:
         self._forward_lock = asyncio.Lock()
         self._forward_pause_until = 0.0
         self._forward_pause_reason = ""
-        self._forward_queue: deque[str] = deque(maxlen=32)
+        self._forward_queue: deque[str] = deque(load_upstream_queue(), maxlen=UPSTREAM_QUEUE_LIMIT)
         self._read_lock = asyncio.Lock()
         self.readback_enabled = False
         self._tag_store = None
@@ -646,6 +680,7 @@ class OpcuaBridge:
             )
         except Exception:
             log.exception("could not mirror upstream status")
+        self._store_forward_queue()
         return "ok"
 
     def _remember_forward(self, encoded: str) -> None:
@@ -653,6 +688,13 @@ class OpcuaBridge:
             self.upstream["failed"] += 1
         self._forward_queue.append(encoded)
         self.upstream["status"] = f"Upstream paused. {len(self._forward_queue)} traps waiting"
+        self._store_forward_queue()
+
+    def _store_forward_queue(self) -> None:
+        try:
+            save_upstream_queue(self._forward_queue)
+        except OSError:
+            log.exception("could not save the upstream queue")
 
     def bind_tag_store(self, store) -> None:
         self._tag_store = store
@@ -809,8 +851,12 @@ class OpcuaBridge:
         if not any(stations) and snap.get("remotes"):
             stations[0] = list(snap.get("remotes") or [])
         stale = list(snap.get("stale") or [False] * MASTER_COUNT)
+        stale_ln = list(snap.get("staleLn") or stale)
+        stale_end = list(snap.get("staleEndpoints") or stale)
         for master, remotes in enumerate(stations[:MASTER_COUNT], start=1):
             offline = bool(stale[master - 1]) if master - 1 < len(stale) else False
+            ln_offline = bool(stale_ln[master - 1]) if master - 1 < len(stale_ln) else offline
+            end_offline = bool(stale_end[master - 1]) if master - 1 < len(stale_end) else offline
             for number, remote in enumerate(remotes[:REMOTE_TAG_COUNT], start=1):
                 if not remote or not remote.get("mac"):
                     continue
@@ -831,8 +877,8 @@ class OpcuaBridge:
                         written += 1
                     except Exception:
                         log.exception("remote tag write failed for Master%s.Remote%s.%s", master, number, name)
-            written += await self._write_mib(master, "Ln", LN_SLOTS, STATUS_COLUMNS, (list(snap.get("interfaces") or []) + [[] for _ in range(MASTER_COUNT)])[master - 1], offline)
-            written += await self._write_mib(master, "Endpoint", ENDPOINT_SLOTS, ENDPOINT_COLUMNS, (list(snap.get("endpoints") or []) + [[] for _ in range(MASTER_COUNT)])[master - 1], offline)
+            written += await self._write_mib(master, "Ln", LN_SLOTS, STATUS_COLUMNS, (list(snap.get("interfaces") or []) + [[] for _ in range(MASTER_COUNT)])[master - 1], ln_offline)
+            written += await self._write_mib(master, "Endpoint", ENDPOINT_SLOTS, ENDPOINT_COLUMNS, (list(snap.get("endpoints") or []) + [[] for _ in range(MASTER_COUNT)])[master - 1], end_offline)
         for key in list(self._radio_keys):
             if key in current:
                 continue

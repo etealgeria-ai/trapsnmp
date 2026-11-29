@@ -74,9 +74,7 @@ function render(data) {
   const text = document.getElementById("status-text");
   if (snmp.listening && opc.ready) {
     dot.className = "dot live";
-    text.textContent = snmp.port === 161
-      ? "Listening on UDP 161"
-      : `Listening on UDP ${snmp.port}${snmp.note ? `. ${snmp.note}` : ""}`;
+    text.textContent = `Listening on UDP ${snmp.port}${snmp.note ? `. ${snmp.note}` : ""}`;
   } else if (snmp.error || opc.error) {
     dot.className = "dot bad";
     text.textContent = snmp.error || opc.error;

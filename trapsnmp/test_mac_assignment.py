@@ -292,6 +292,94 @@ def test_assignment_survives_save_and_reload() -> None:
             os.environ["TRAPSNMP_DATA"] = previous
 
 
+def test_snmp_wait_does_not_hold_the_mac_lock() -> None:
+    radio = OrbitMaster(lambda _snap: None)
+    radio.active[0] = True
+    radio.hosts[0] = "192.0.2.10"
+    seen = {}
+
+    async def fetch(_host: str) -> dict:
+        seen["locked"] = radio._lock.locked()
+        raise TimeoutError("Master 2 timed out")
+
+    radio._fetch_tables = fetch
+
+    async def run() -> None:
+        await radio.poll_master(0)
+
+    asyncio.run(run())
+    assert seen["locked"] is False
+    assert radio.stale[0] is True
+    assert radio.stations[1] == []
+    assert "timed out" in (radio.master_errors[0] or "")
+
+
+def test_masters_poll_independently() -> None:
+    radio = OrbitMaster(lambda _snap: None)
+    radio.interval = 5
+    radio.active[0] = True
+    radio.active[1] = True
+    radio.hosts[0] = "192.0.2.10"
+    radio.hosts[1] = "192.0.2.20"
+    started: list[str] = []
+
+    async def fetch(host: str) -> dict:
+        started.append(host)
+        if host.endswith("10"):
+            await asyncio.sleep(0.3)
+            raise TimeoutError("slow")
+        return {"remote": [], "ln": [], "end": []}
+
+    radio._fetch_tables = fetch
+
+    async def run() -> None:
+        radio._ensure_loop()
+        await asyncio.sleep(0.05)
+        assert "192.0.2.20" in started
+        assert "192.0.2.10" in started
+        for task in radio._tasks:
+            if task is not None:
+                task.cancel()
+        await asyncio.gather(*(task for task in radio._tasks if task is not None), return_exceptions=True)
+
+    asyncio.run(run())
+
+
+def test_the_same_master_does_not_overlap() -> None:
+    radio = OrbitMaster(lambda _snap: None)
+    radio.active[0] = True
+    radio.hosts[0] = "192.0.2.10"
+    gate = asyncio.Event()
+    depth = {"now": 0, "max": 0}
+
+    async def fetch(_host: str) -> dict:
+        depth["now"] += 1
+        depth["max"] = max(depth["max"], depth["now"])
+        await gate.wait()
+        depth["now"] -= 1
+        return {"remote": [], "ln": [], "end": []}
+
+    radio._fetch_tables = fetch
+
+    async def run() -> None:
+        first = asyncio.create_task(radio.poll_master(0))
+        await asyncio.sleep(0.02)
+        await radio.poll_master(0)
+        assert depth["max"] == 1
+        gate.set()
+        await first
+
+    asyncio.run(run())
+
+
+def test_endpoint_walk_holds_every_column() -> None:
+    from trapsnmp.radios import ENDPOINT_COLUMNS, ENDPOINT_SLOTS, walk_limit
+
+    cap = walk_limit(ENDPOINT_COLUMNS, ENDPOINT_SLOTS)
+    assert cap >= ENDPOINT_SLOTS * len(ENDPOINT_COLUMNS)
+    assert cap > 255 * 30
+
+
 if __name__ == "__main__":
     test_complete_poll_marks_missing_absent_and_a_trap_does_not()
     test_trap_during_poll_is_not_overwritten()
@@ -307,4 +395,8 @@ if __name__ == "__main__":
     test_loopback_preview_does_not_save_simulated_slots()
     test_alarm_when_the_remote_table_is_full()
     test_assignment_survives_save_and_reload()
+    test_snmp_wait_does_not_hold_the_mac_lock()
+    test_masters_poll_independently()
+    test_the_same_master_does_not_overlap()
+    test_endpoint_walk_holds_every_column()
     print("mac assignment checks passed")

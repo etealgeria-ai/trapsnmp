@@ -18,7 +18,7 @@ python -m trapsnmp
 ```
 
 - Console: `http://127.0.0.1:8888/` and `https://127.0.0.1:8888/` — sign in with password `P@ssw0rd`. Yokogawa CI Server already uses TCP 8080 and 8443 (CI Portal / CI View) and TCP 443 and 80, so the console stays on 8888. Set `TRAPSNMP_PORT`, or `port` under `[console]` in `data/trapsnmp.ini`, only if 8888 is also taken. Do not use 8080, 8443, 80, or 443.
-- SNMP traps: UDP 161 first, then UDP 162, then UDP 1162 if those are taken. Point each GE master trap destination at this port.
+- SNMP traps: UDP 162, then UDP 1162 if 162 is taken. UDP 161 is left for SNMP polling and the local agent. Point each GE master trap destination at this port.
 - OPC UA: `opc.tcp://127.0.0.1:4840/trapsnmp/`
 - Namespace: `urn:trapsnmp:snmp`
 
@@ -26,7 +26,7 @@ python -m trapsnmp
 
 Yes. Right-click `windows\install-service.bat` and choose **Run as administrator**, or on the Config page turn on **Run as a Windows service**. That installs pywin32, registers a service named **trapsnmp**, and starts it. Windows starts the service at boot as Local System, before anyone signs in, and restarts the gateway if that process exits. No console window has to stay open. Closing one does not stop the web server: the service starts it again. The page stays at `https://127.0.0.1:8888/`. Output is appended to `data\trapsnmp.log`. `services.msc` lists it as trapsnmp. The service name is **trapsnmp**. It does not appear in the Windows Start menu. Press Win+R, type `services.msc`, and look for trapsnmp. The Config page has **Start**, **Stop**, and **Delete**. Start registers the service if it is missing and runs it. Approve the administrator prompt or nothing is created. Stop leaves it installed. Delete stops it and removes it. If the service itself is serving the page, Stop and Delete close the page. A failed install is written to `data\service-install.log`.
 
-Stop the copy you started by hand before installing, so UDP 161 and OPC UA 4840 are free. The installer also removes the startup task from `install-autorun.bat` if that task exists, so the gateway is not started twice.
+Stop the copy you started by hand before installing, so UDP 162 and OPC UA 4840 are free. The installer also removes the startup task from `install-autorun.bat` if that task exists, so the gateway is not started twice.
 
 `windows\remove-service.bat` (as administrator) stops and removes the service.
 
@@ -36,11 +36,11 @@ The default SNMPv3 user is `trapsnmp`, authPriv, SHA passphrase `trapsnmp-auth`,
 
 Each trap is written under `Objects/trapsnmp` (`Latest.*`, recent slots, gateway counters) and raised as `SnmpTrapEvent`. The GE radio values are under `Radios`. An optional upstream client can also write the trap JSON to another OPC UA node.
 
-The built-in SNMP agent answers Get, GetNext, GetBulk, and Set on UDP 1161 when the trap receiver is using UDP 161, and can forward the latest trap to configured destinations.
+The built-in SNMP agent answers Get, GetNext, GetBulk, and Set on UDP 161, or on UDP 1161 when 161 is already taken. It can forward the latest trap to configured destinations. Traps are not received on 161.
 
 ## GE Orbit radios
 
-The Radios page polls a GE Orbit LN master (`mIfLnStatusConnRemTable`) and writes each connected radio into `Remote1` through `Remote255`. Every remote has `down`, `if_index`, `master`, `oid`, and one tag per column of `mIfLnStatusConnRemEntry` in MDS-IF-LN-MIB. The same poll also writes `Ln1` through `Ln4` from `mIfLnStatusEntry` and `Endpoint1` through `Endpoint1024` from `mIfLnStatusEndpointEntry`. An endpoint keeps the Endpoint slot of its MAC address, and a remote keeps its Remote slot. The slot does not move when it disconnects, reconnects, the gateway restarts, or the master IP address changes. A slot that already has a MAC is never given to another radio, even when all 255 remote slots or all 1024 endpoint slots are in use. A poll that collected the whole table marks a missing radio absent. A trap updates only the radio it names. A new MAC is written to the settings file before it is published, and the same MAC is not given to a second master. Simulated rows are marked as simulated and are not stored in those slots. The display name drops the `mIfLnStatusConnRem`, `mIfLnStatusEndpoint`, or `mIfLn` prefix. The node path keeps the MIB name. The master IP, community, port, and poll interval are set on the Config page.
+The Radios page polls each GE Orbit LN master on its own timer (`mIfLnStatusConnRemTable`) and writes each connected radio into `Remote1` through `Remote255`. A timeout on one master does not delay the other six. The SNMP wait is 2 seconds with one retry, and the poll interval is 15 seconds (5 to 300 on the Config page). Every remote has `down`, `if_index`, `master`, `oid`, and one tag per column of `mIfLnStatusConnRemEntry` in MDS-IF-LN-MIB. The same poll also writes `Ln1` through `Ln4` from `mIfLnStatusEntry` and `Endpoint1` through `Endpoint1024` from `mIfLnStatusEndpointEntry`. An endpoint keeps the Endpoint slot of its MAC address, and a remote keeps its Remote slot. The slot does not move when it disconnects, reconnects, the gateway restarts, or the master IP address changes. A slot that already has a MAC is never given to another radio, even when all 255 remote slots or all 1024 endpoint slots are in use. A poll that collected the whole table marks a missing radio absent. A trap updates only the radio it names. A new MAC is written to the settings file before it is published, and the same MAC is not given to a second master. Simulated rows are marked as simulated and are not stored in those slots. The display name drops the `mIfLnStatusConnRem`, `mIfLnStatusEndpoint`, or `mIfLn` prefix. The node path keeps the MIB name. The master IP, community, port, and poll interval are set on the Config page.
 
 The Simulation page can simulate those columns for Remote1 through Remote255 on one RSSI sine wave, with a random offset per remote. The wave period is 30 seconds and the step is 10 seconds. It stays stopped until you start it.
 

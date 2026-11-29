@@ -816,6 +816,8 @@ class OrbitMaster:
         self.interfaces: list[list[dict]] = [[] for _ in range(MASTER_COUNT)]
         self.endpoints: list[list[dict]] = [[] for _ in range(MASTER_COUNT)]
         self.stale = [False] * MASTER_COUNT
+        self.stale_ln = [False] * MASTER_COUNT
+        self.stale_end = [False] * MASTER_COUNT
         self.full = [False] * MASTER_COUNT
         self._full_logged = [False] * MASTER_COUNT
         self._endpoint_full_logged = [False] * MASTER_COUNT
@@ -827,8 +829,12 @@ class OrbitMaster:
         self.polling = False
         self._on_update = on_update
         self.on_save = None
-        self._task: asyncio.Task | None = None
+        self._tasks: list[asyncio.Task | None] = [None] * MASTER_COUNT
+        self._master_busy = [False] * MASTER_COUNT
+        self.master_errors: list[str | None] = [None] * MASTER_COUNT
         self._snmp = None
+        self._pool: asyncio.Queue | None = None
+        self._engines: list = []
         self._lock = asyncio.Lock()
         self._host_ips: dict[str, tuple[float, str]] = {}
         self._resolving: set[str] = set()
@@ -1051,6 +1057,8 @@ class OrbitMaster:
             "polling": self.polling,
             "error": self.error,
             "stale": list(self.stale),
+            "staleLn": list(self.stale_ln),
+            "staleEndpoints": list(self.stale_end),
             "full": list(self.full),
             "alarms": list(self.alarms),
             "updatedAt": self.updated_at,
@@ -1131,6 +1139,8 @@ class OrbitMaster:
         if turning_off:
             self.quieted.append((index, list(self.stations[index])))
             self.stale[index] = True
+            self.stale_ln[index] = True
+            self.stale_end[index] = True
         self._save()
         self._ensure_loop()
 
@@ -1161,180 +1171,207 @@ class OrbitMaster:
         self._full_logged[index] = full
 
     def _ensure_loop(self) -> None:
-        if self.enabled:
-            if self._task is None or self._task.done():
-                self._task = asyncio.create_task(self._loop())
-            return
-        if self._task is not None:
-            self._task.cancel()
-            self._task = None
+        """One long-lived task per master. A slow master does not delay the others."""
+        for index in range(MASTER_COUNT):
+            task = self._tasks[index]
+            running = task is not None and not task.done()
+            wanted = bool(self.active[index] and self.hosts[index])
+            if wanted and not running:
+                self._tasks[index] = asyncio.create_task(self.poll_master_loop(index))
+            elif not wanted and running:
+                task.cancel()
+                self._tasks[index] = None
 
-    async def _loop(self) -> None:
-        while self.enabled:
+    async def poll_master_loop(self, index: int) -> None:
+        while self.active[index]:
             try:
-                await self.poll()
+                await self.poll_master(index)
             except asyncio.CancelledError:
-                return
-            except Exception:
-                log.exception("radio poll cycle failed")
+                raise
+            except Exception as exc:
+                self.record_master_error(index, exc)
             try:
                 await asyncio.sleep(self.interval)
             except asyncio.CancelledError:
-                return
+                raise
+
+    def record_master_error(self, index: int, exc: BaseException) -> None:
+        text = str(exc)[:200] or exc.__class__.__name__
+        if self.master_errors[index] != text:
+            log.warning("GE Master Station %s poll failed: %s", index + 1, text)
+        self.master_errors[index] = text
+        self.stale[index] = True
+        self.stale_ln[index] = True
+        self.stale_end[index] = True
+        self._refresh_error()
+
+    def _refresh_error(self) -> None:
+        parts = [f"Master{index + 1}: {text}" for index, text in enumerate(self.master_errors) if text]
+        self.error = "; ".join(parts)[:300] or None
 
     async def poll(self) -> list[dict]:
-        async with self._lock:
-            self.polling = True
-            try:
-                stations: list[list[dict]] = [[] for _ in range(MASTER_COUNT)]
-                interfaces: list[list[dict]] = [[] for _ in range(MASTER_COUNT)]
-                endpoints: list[list[dict]] = [[] for _ in range(MASTER_COUNT)]
-                errors: list[str] = []
-                need_save = False
-                poll_at = time.monotonic()
-                claimed_remotes: set[str] = set()
-                claimed_endpoints: set[str] = set()
-                fresh_remotes: dict[int, set[str]] = {}
-                fresh_endpoints: dict[int, set[str]] = {}
-                for index, host in enumerate(self.hosts):
-                    if not host or not self.active[index]:
-                        stations[index] = list(self.stations[index])
-                        interfaces[index] = list(self.interfaces[index])
-                        endpoints[index] = list(self.endpoints[index])
-                        continue
-                    if is_loopback(host):
-                        self.preview_remotes[index] = simulated_remotes(
-                            index + 1,
-                            host,
-                            time.monotonic() - self._sim_t0,
-                            self._sim_stats.setdefault(index, {}),
-                        )
-                        self.preview_endpoints[index] = simulated_endpoints(index + 1, host)
-                        stations[index] = list(self.stations[index])
-                        interfaces[index] = list(self.interfaces[index])
-                        endpoints[index] = list(self.endpoints[index])
-                        continue
-                    self.preview_remotes[index] = []
-                    self.preview_endpoints[index] = []
-                    try:
-                        binds = await _walk(self._engine(), host, self.port, self.community)
-                    except Exception as exc:
-                        errors.append(f"{host}: {exc}")
-                        stations[index] = list(self.stations[index])
-                        interfaces[index] = list(self.interfaces[index])
-                        endpoints[index] = list(self.endpoints[index])
-                        self.stale[index] = True
-                        continue
-                    incoming = []
-                    incoming_end = None
-                    seen: set[str] = set()
-                    for row in rows_from_binds(binds):
-                        row["master"] = host
-                        mac = str(row.get("mac") or "")
-                        if mac and mac in seen:
-                            continue
-                        if mac:
-                            seen.add(mac)
-                        incoming.append(row)
-                        if len(incoming) >= _MAX_REMOTES:
-                            break
-                    incoming = [
-                        row
-                        for row in incoming
-                        if (owner := self.find_mac(row.get("mac"))) is None or owner[0] == index
-                    ]
-                    try:
-                        status_binds = await _walk(self._engine(), host, self.port, self.community, STATUS_ENTRY)
-                        interfaces[index] = rows_from_entry(status_binds, STATUS_ENTRY, STATUS_COLUMNS, mac_index=False)[:LN_SLOTS]
-                    except Exception as exc:
-                        errors.append(f"{host} status: {exc}")
-                        interfaces[index] = list(self.interfaces[index])
-                    try:
-                        end_binds = await _walk(self._engine(), host, self.port, self.community, ENDPOINT_ENTRY)
-                        incoming_end = rows_from_entry(end_binds, ENDPOINT_ENTRY, ENDPOINT_COLUMNS, mac_index=True)
-                        for row in incoming_end:
-                            row["master"] = host
-                    except Exception as exc:
-                        errors.append(f"{host} endpoints: {exc}")
-                        endpoints[index] = list(self.endpoints[index])
-                        incoming_end = None
-                    placed, added, rejected = assign_slots(
-                        self.stations[index],
-                        incoming,
-                        complete=True,
-                        claimed=self._claimed(index, claimed_remotes),
-                        as_of=poll_at,
-                    )
-                    claimed_remotes.update(added)
-                    if added:
-                        fresh_remotes.setdefault(index, set()).update(added)
-                    self._alarm_full(index, "remote", rejected, _MAX_REMOTES)
-                    stations[index] = placed
-                    end_added: list[str] = []
-                    if incoming_end is not None:
-                        end_placed, end_added, end_rejected = assign_slots(
-                            self.endpoints[index],
-                            incoming_end,
-                            ENDPOINT_SLOTS,
-                            complete=True,
-                            claimed=self._claimed(index, claimed_endpoints, self.endpoints),
-                            as_of=poll_at,
-                        )
-                        claimed_endpoints.update(end_added)
-                        if end_added:
-                            fresh_endpoints.setdefault(index, set()).update(end_added)
-                        self._alarm_full(index, "endpoint", end_rejected, ENDPOINT_SLOTS)
-                        endpoints[index] = end_placed
-                    self.stale[index] = False
-                    self._note_full(index, occupied=sum(1 for row in placed if row and row.get("mac")))
-                    if added or end_added:
-                        need_save = True
-                if any(stations) or not errors:
-                    seen_remotes: set[str] = set()
-                    for index in range(MASTER_COUNT):
-                        live = [
-                            row
-                            for row in stations[index]
-                            if row and row.get("mac") and not row.get("absent") and not is_simulated(row)
-                        ]
-                        stations[index], extra, rejected = assign_slots(
-                            self.stations[index],
-                            live,
-                            complete=True,
-                            claimed=self._claimed(index, seen_remotes),
-                            as_of=poll_at,
-                        )
-                        self._alarm_full(index, "remote", rejected, _MAX_REMOTES)
-                        if extra:
-                            need_save = True
-                            fresh_remotes.setdefault(index, set()).update(extra)
-                        seen_remotes.update(
-                            _mac_key(row.get("mac")) for row in stations[index] if row and row.get("mac")
-                        )
-                    self.stations = stations
-                    self.interfaces = interfaces
-                    self.endpoints = endpoints
-                    if need_save and not self._save():
-                        self._drop_unconfirmed(self.stations, fresh_remotes)
-                        self._drop_unconfirmed(self.endpoints, fresh_endpoints)
-                error = "; ".join(errors)[:300]
-                if error != (self.error or ""):
-                    if error:
-                        log.warning("master poll failed: %s", error)
-                    elif self.error:
-                        log.info("master poll recovered")
-                self.error = error or None
-                self.updated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-            except Exception as exc:
-                error = str(exc)[:300]
-                if error != self.error:
-                    # Logged when the failure starts or changes, not every poll.
-                    log.warning("master poll failed: %s", error)
-                self.error = error
-            finally:
-                self.polling = False
-        await self._on_update(self.snapshot())
+        await asyncio.gather(*(self.poll_master(index) for index in range(MASTER_COUNT)))
         return self.remotes
+
+    async def poll_master(self, index: int) -> None:
+        """Poll one master. The MAC lock is not held while SNMP is on the network."""
+        if not 0 <= index < MASTER_COUNT or self._master_busy[index]:
+            return
+        host = self.hosts[index]
+        if not host or not self.active[index]:
+            return
+        self._master_busy[index] = True
+        self.polling = True
+        poll_at = time.monotonic()
+        packet = None
+        try:
+            if not is_loopback(host):
+                packet = await self._fetch_tables(host)
+            async with self._lock:
+                self._apply_master(index, host, packet, poll_at)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.record_master_error(index, exc)
+        finally:
+            self._master_busy[index] = False
+            self.polling = any(self._master_busy)
+        update = self._on_update(self.snapshot())
+        if asyncio.iscoroutine(update):
+            await update
+
+    def _apply_master(self, index: int, host: str, packet: dict | None, poll_at: float) -> None:
+        if is_loopback(host):
+            self.preview_remotes[index] = simulated_remotes(
+                index + 1,
+                host,
+                time.monotonic() - self._sim_t0,
+                self._sim_stats.setdefault(index, {}),
+            )
+            self.preview_endpoints[index] = simulated_endpoints(index + 1, host)
+            if self.master_errors[index]:
+                log.info("GE Master Station %s poll recovered", index + 1)
+            self.master_errors[index] = None
+            self._refresh_error()
+            self.updated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            return
+        self.preview_remotes[index] = []
+        self.preview_endpoints[index] = []
+        packet = packet or {}
+        remote_binds = packet.get("remote")
+        ln_binds = packet.get("ln")
+        end_binds = packet.get("end")
+        notes: list[str] = []
+        incoming = None
+        incoming_end = None
+        if isinstance(remote_binds, Exception) or remote_binds is None:
+            notes.append(str(remote_binds or "no remote table"))
+            self.stale[index] = True
+        else:
+            self.stale[index] = False
+            incoming = []
+            seen: set[str] = set()
+            for row in rows_from_binds(remote_binds):
+                row["master"] = host
+                mac = str(row.get("mac") or "")
+                if mac and mac in seen:
+                    continue
+                if mac:
+                    seen.add(mac)
+                incoming.append(row)
+                if len(incoming) >= _MAX_REMOTES:
+                    break
+            incoming = [
+                row
+                for row in incoming
+                if (owner := self.find_mac(row.get("mac"))) is None or owner[0] == index
+            ]
+        if isinstance(ln_binds, Exception) or ln_binds is None:
+            notes.append(f"status: {ln_binds or 'missing'}")
+            self.stale_ln[index] = True
+        else:
+            self.stale_ln[index] = False
+            self.interfaces[index] = rows_from_entry(ln_binds, STATUS_ENTRY, STATUS_COLUMNS, mac_index=False)[:LN_SLOTS]
+        if isinstance(end_binds, Exception) or end_binds is None:
+            notes.append(f"endpoints: {end_binds or 'missing'}")
+            self.stale_end[index] = True
+        else:
+            self.stale_end[index] = False
+            incoming_end = rows_from_entry(end_binds, ENDPOINT_ENTRY, ENDPOINT_COLUMNS, mac_index=True)
+            for row in incoming_end:
+                row["master"] = host
+        added: list[str] = []
+        rejected: list[str] = []
+        if incoming is not None:
+            placed, added, rejected = assign_slots(
+                self.stations[index],
+                incoming,
+                complete=True,
+                claimed=self._claimed(index, set()),
+                as_of=poll_at,
+            )
+            self._alarm_full(index, "remote", rejected, _MAX_REMOTES)
+            self.stations[index] = placed
+            self._note_full(index, occupied=sum(1 for row in placed if row and row.get("mac")))
+        end_added: list[str] = []
+        if incoming_end is not None:
+            end_placed, end_added, end_rejected = assign_slots(
+                self.endpoints[index],
+                incoming_end,
+                ENDPOINT_SLOTS,
+                complete=True,
+                claimed=self._claimed(index, set(), self.endpoints),
+                as_of=poll_at,
+            )
+            self._alarm_full(index, "endpoint", end_rejected, ENDPOINT_SLOTS)
+            self.endpoints[index] = end_placed
+        if added or end_added:
+            fresh_remotes = {index: set(added)} if added else {}
+            fresh_endpoints = {index: set(end_added)} if end_added else {}
+            if not self._save():
+                self._drop_unconfirmed(self.stations, fresh_remotes)
+                self._drop_unconfirmed(self.endpoints, fresh_endpoints)
+        if notes:
+            text = "; ".join(notes)[:200]
+            if self.master_errors[index] != text:
+                log.warning("GE Master Station %s: %s", index + 1, text)
+            self.master_errors[index] = text
+        else:
+            if self.master_errors[index]:
+                log.info("GE Master Station %s poll recovered", index + 1)
+            self.master_errors[index] = None
+        self._refresh_error()
+        self.updated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    def _engine_pool(self) -> asyncio.Queue:
+        if self._pool is None:
+            self._pool = asyncio.Queue()
+            for _number in range(MASTER_COUNT * 3):
+                snmp = SnmpEngine()
+                self._engines.append(snmp)
+                self._pool.put_nowait(snmp)
+        return self._pool
+
+    async def _fetch_tables(self, host: str) -> dict:
+        """Walk the three MIB tables at the same time. Each walk has its own engine."""
+
+        async def one(base: str, columns, rows: int):
+            pool = self._engine_pool()
+            snmp = await pool.get()
+            try:
+                return await _walk(
+                    snmp, host, self.port, self.community, base, walk_limit(columns, rows)
+                )
+            finally:
+                pool.put_nowait(snmp)
+
+        remote, ln, end = await asyncio.gather(
+            one(ENTRY, CONN_REM_COLUMNS, _MAX_REMOTES),
+            one(STATUS_ENTRY, STATUS_COLUMNS, LN_SLOTS),
+            one(ENDPOINT_ENTRY, ENDPOINT_COLUMNS, ENDPOINT_SLOTS),
+            return_exceptions=True,
+        )
+        return {"remote": remote, "ln": ln, "end": end}
 
     def _engine(self):
         if self._snmp is None:
@@ -1342,23 +1379,31 @@ class OrbitMaster:
         return self._snmp
 
 
-async def _walk(engine, host: str, port: int, community: str, base: str = ENTRY) -> list[tuple[str, object]]:
+def walk_limit(columns, rows: int) -> int:
+    """How many varbinds a full table can return, including one step past the end."""
+    return (rows + 1) * (len(columns) + 1)
+
+
+async def _walk(engine, host: str, port: int, community: str, base: str = ENTRY, limit: int | None = None) -> list[tuple[str, object]]:
     target = UdpTransportTarget((host, port), timeout=2, retries=1)
     auth = CommunityData(community, mpModel=1)
     context = ContextData()
     request = ObjectType(ObjectIdentity(base))
+    cap = limit if limit is not None else walk_limit(CONN_REM_COLUMNS, _MAX_REMOTES)
     try:
         return await _collect(
-            bulkWalkCmd(engine, auth, target, context, 0, 25, request, lexicographicMode=False)
+            bulkWalkCmd(engine, auth, target, context, 0, 25, request, lexicographicMode=False),
+            cap,
         )
     except Exception:
         log.info("bulk walk failed, falling back to get-next")
         return await _collect(
-            walkCmd(engine, auth, target, context, request, lexicographicMode=False)
+            walkCmd(engine, auth, target, context, request, lexicographicMode=False),
+            cap,
         )
 
 
-async def _collect(stream) -> list[tuple[str, object]]:
+async def _collect(stream, limit: int) -> list[tuple[str, object]]:
     found: list[tuple[str, object]] = []
     async for error_indication, error_status, _error_index, var_binds in stream:
         if error_indication:
@@ -1368,6 +1413,6 @@ async def _collect(stream) -> list[tuple[str, object]]:
         for var_bind in var_binds:
             name = ".".join(str(int(part)) for part in var_bind[0])
             found.append((name, var_bind[1]))
-            if len(found) > _MAX_REMOTES * 30:
+            if len(found) > limit:
                 return found
     return found
