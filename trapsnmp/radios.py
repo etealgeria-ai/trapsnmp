@@ -477,6 +477,16 @@ def column_values(row: dict | None, columns) -> list[tuple[str, object, str]]:
     return [(name, _opc_value(source.get(name), kind), kind) for name, kind in tags]
 
 
+def _has_table_value(row: dict) -> bool:
+    """True when a trap carries a connected-remote column other than the MAC itself."""
+    for _column, key, _name, _kind in CONN_REM_COLUMNS:
+        if key == "address":
+            continue
+        if row.get(key) not in (None, ""):
+            return True
+    return False
+
+
 def rows_from_binds(binds: list[tuple[str, object]]) -> list[dict]:
     grouped: dict[str, dict] = {}
     by_column = {column: (key, kind) for column, key, _name, kind in CONN_REM_COLUMNS}
@@ -808,8 +818,8 @@ class OrbitMaster:
     def station_name(self, source: str) -> str:
         source = (source or "").strip()
         labels = tuple(f"GE Master Station {number}" for number in range(1, MASTER_COUNT + 1))
-        for label, host in zip(labels, self.hosts):
-            if self._matches_host(host, source):
+        for label, host, enabled in zip(labels, self.hosts, self.active):
+            if enabled and self._matches_host(host, source):
                 return label
         return ""
 
@@ -832,14 +842,11 @@ class OrbitMaster:
         return None
 
     def _macs_in_trap(self, binds: list[tuple[str, object]]) -> list[dict]:
-        rows = rows_from_binds([(str(oid).lstrip("."), value) for oid, value in binds])
-        seen = {str(row.get("mac") or "") for row in rows if row.get("mac")}
-        for _oid, value in binds:
-            mac = _as_mac(value)
-            if mac and mac not in seen:
-                seen.add(mac)
-                rows.append({"mac": mac})
-        return rows
+        return [
+            row
+            for row in rows_from_binds([(str(oid).lstrip("."), value) for oid, value in binds])
+            if _has_table_value(row)
+        ]
 
     def apply_trap(self, source: str, binds: list[tuple[str, object]]) -> list[tuple[int, list[tuple[int, dict]]]]:
         """Update remotes from a trap. The source IP selects a master, and a known MAC selects its slot."""
@@ -1061,6 +1068,7 @@ class OrbitMaster:
                 interfaces: list[list[dict]] = [[] for _ in range(MASTER_COUNT)]
                 endpoints: list[list[dict]] = [[] for _ in range(MASTER_COUNT)]
                 errors: list[str] = []
+                need_save = False
                 for index, host in enumerate(self.hosts):
                     if not host or not self.active[index]:
                         stations[index] = list(self.stations[index])
@@ -1123,11 +1131,13 @@ class OrbitMaster:
                     self.stale[index] = False
                     self._note_full(index, occupied=sum(1 for row in placed if row and row.get("mac")))
                     if added or end_added:
-                        self._save()
+                        need_save = True
                 if any(stations) or not errors:
                     self.stations = stations
                     self.interfaces = interfaces
                     self.endpoints = endpoints
+                    if need_save:
+                        self._save()
                 error = "; ".join(errors)[:300]
                 if error != (self.error or ""):
                     if error:
