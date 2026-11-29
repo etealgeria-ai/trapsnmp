@@ -772,8 +772,11 @@ function opcTree() {
           for (let index = 1; index <= 4; index += 1) {
             parts.push(button(`${name}.Ln${index}`, `Ln${index}`, "remote", false));
           }
-          for (let index = 1; index <= 32; index += 1) {
-            parts.push(button(`${name}.Endpoint${index}`, `Endpoint${index}`, "remote", false));
+          parts.push(button(`${name}.Endpoints`, "Endpoints", "master", true));
+          if (open[`${name}.Endpoints`]) {
+            for (let index = 1; index <= 1024; index += 1) {
+              parts.push(button(`${name}.Endpoint${index}`, `Endpoint${index}`, "remote", false));
+            }
           }
           for (let index = 1; index <= 255; index += 1) {
             parts.push(button(`${name}.Remote${index}`, `Remote${index}`, "remote", false));
@@ -840,6 +843,9 @@ if (!window.__trapsnmpOpcTree) {
       Master1: !!document.querySelector('#opc-tree [data-opc="Master1.Remote1"]'),
       Master2: !!document.querySelector('#opc-tree [data-opc="Master2.Remote1"]'),
       Master3: !!document.querySelector('#opc-tree [data-opc="Master3.Remote1"]'),
+      "Master1.Endpoints": !!document.querySelector('#opc-tree [data-opc="Master1.Endpoint1"]'),
+      "Master2.Endpoints": !!document.querySelector('#opc-tree [data-opc="Master2.Endpoint1"]'),
+      "Master3.Endpoints": !!document.querySelector('#opc-tree [data-opc="Master3.Endpoint1"]'),
     };
     if (Object.prototype.hasOwnProperty.call(visible, folder)) open[folder] = !visible[folder];
     state.opcFolder = folder;

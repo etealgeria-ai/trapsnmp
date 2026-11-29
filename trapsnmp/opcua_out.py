@@ -476,6 +476,9 @@ class OpcuaBridge:
                 + [f"Remote{number}" for number in range(1, REMOTE_TAG_COUNT + 1)]
             )
             keys = []
+        elif folder in ("Master1.Endpoints", "Master2.Endpoints", "Master3.Endpoints"):
+            folders = [f"Endpoint{number}" for number in range(1, ENDPOINT_SLOTS + 1)]
+            keys = []
         elif self._master_child(folder):
             keys = [key for key in self.nodes if key.startswith(folder + ".")]
         elif folder.startswith("Remote") and folder[6:].isdigit() and 1 <= int(folder[6:]) <= REMOTE_TAG_COUNT:
