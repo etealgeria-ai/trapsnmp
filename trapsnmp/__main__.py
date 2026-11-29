@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
 import logging
 import sys
 from logging.handlers import RotatingFileHandler
@@ -33,6 +34,7 @@ def _configure_logging() -> None:
 async def _amain() -> None:
     _configure_logging()
     service = Service()
+    atexit.register(service.persist)
 
     async def _start() -> None:
         try:

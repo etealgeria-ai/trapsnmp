@@ -149,11 +149,19 @@ if win32serviceutil is not None:
                         restart = True
                         break
                 if self._process is not None and self._process.poll() is None:
-                    self._process.terminate()
                     try:
-                        self._process.wait(timeout=15)
+                        with open(os.path.join(_root(), "data", "shutdown"), "w", encoding="ascii") as handle:
+                            handle.write("stop\n")
+                    except OSError:
+                        pass
+                    try:
+                        self._process.wait(timeout=8)
                     except subprocess.TimeoutExpired:
-                        self._process.kill()
+                        self._process.terminate()
+                        try:
+                            self._process.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            self._process.kill()
                 if not restart:
                     break
                 time.sleep(2)

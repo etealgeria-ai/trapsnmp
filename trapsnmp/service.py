@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import math
+import os
 import random
 import re
 import time
@@ -216,6 +217,20 @@ class Service:
             self._trace(f"SNMP agent failed: {self.agent.error}")
         self.radios._ensure_loop()
         self._cert_task = spawn(self._watch_certificate(), name="certificate-watch")
+        self._stop_task = spawn(self._watch_shutdown(), name="shutdown-watch")
+
+    async def _watch_shutdown(self) -> None:
+        path = ini_path().with_name("shutdown")
+        while True:
+            await asyncio.sleep(0.5)
+            if not path.exists():
+                continue
+            try:
+                path.unlink()
+            except OSError:
+                pass
+            self.persist()
+            os._exit(0)
 
     async def release_radio_tags(self) -> None:
         replaced = list(self.radios.replaced)
@@ -294,13 +309,11 @@ class Service:
                 self._sine_task.cancel()
                 self._sine_task = None
             if getattr(self, "_sine_touched", False):
-                previous = [list(group) for group in self.radios.stations]
-                self.radios.stations = [[], [], []]
-                self.radios.stale = [False, False, False]
+                overlay = list(getattr(self, "_sine_overlay", []))
                 self._sine_touched = False
-                self.persist()
+                self._sine_overlay = []
                 if self.opc.ready:
-                    for master, rows in enumerate(previous, start=1):
+                    for master, rows in enumerate(overlay, start=1):
                         await self.opc.mark_master(master, rows, "bad")
         self.persist()
         return self.sine_view()
@@ -412,13 +425,25 @@ class Service:
             except Exception as exc:
                 self._trace(f"RSSI sine trap failed for {row['name']}: {exc}")
                 break
-        self.radios.stations = stations
+        overlay = []
+        real = list(self.radios.stations)
+        while len(real) < 3:
+            real.append([])
+        for master, group in enumerate(stations):
+            shown = []
+            current = real[master]
+            for number, row in enumerate(group):
+                existing = current[number] if number < len(current) else None
+                if existing and existing.get("mac"):
+                    shown.append(None)
+                else:
+                    shown.append(row)
+            overlay.append(shown)
+        self._sine_overlay = overlay
         self._sine_touched = True
-        self.radios.error = None
-        self.radios.updated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         if self.opc.ready:
-            await self.opc.write_stations(self.radios.stations)
-        self.persist(remotes_only=True)
+            await self.opc.write_stations(overlay)
+        # Simulated rows are not stored, so a restart keeps the real MAC slots.
 
     async def _on_radios(self, snap: dict) -> None:
         note = snap.get("error") or f"{snap['host']}: {snap['count']} remote" + ("" if snap["count"] == 1 else "s")

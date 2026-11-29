@@ -374,10 +374,11 @@ def slot_fields(row: dict | None) -> dict:
     return values
 
 
-def assign_slots(previous: list[dict], incoming: list[dict]) -> list[dict]:
+def assign_slots(previous: list[dict], incoming: list[dict]) -> tuple[list[dict], list[str]]:
     """Keep each radio in the slot it already has. A missing radio stays put and is marked absent."""
     slots: list[dict | None] = []
     by_mac: dict[str, int] = {}
+    added: list[str] = []
     for row in previous:
         if not row or not row.get("mac"):
             slots.append(None)
@@ -406,18 +407,6 @@ def assign_slots(previous: list[dict], incoming: list[dict]) -> list[dict]:
                 placed = index
                 break
         if placed is None:
-            incoming_macs = {str(item.get("mac") or "") for item in incoming if item.get("mac")}
-            reusable = []
-            for index, current in enumerate(slots):
-                mac_now = str((current or {}).get("mac") or "")
-                if not mac_now or mac_now in incoming_macs or mac_now in seen:
-                    continue
-                reusable.append((0 if current.get("absent") else 1, index))
-            if reusable:
-                reusable.sort()
-                placed = reusable[0][1]
-                by_mac.pop(str(slots[placed].get("mac") or ""), None)
-        if placed is None:
             if len(slots) >= _MAX_REMOTES:
                 continue
             slots.append(None)
@@ -428,12 +417,13 @@ def assign_slots(previous: list[dict], incoming: list[dict]) -> list[dict]:
         if mac:
             by_mac[mac] = placed
             seen.add(mac)
+            added.append(mac)
     for row in slots:
         if row and row.get("mac") and str(row["mac"]) not in seen:
             row["absent"] = True
     while slots and (slots[-1] is None or not slots[-1].get("mac")):
         slots.pop()
-    return slots
+    return slots, added
 
 
 class OrbitMaster:
@@ -445,6 +435,8 @@ class OrbitMaster:
         self.active = [False, False, False]
         self.stations: list[list[dict]] = [[], [], []]
         self.stale = [False, False, False]
+        self.full = [False, False, False]
+        self._full_logged = [False, False, False]
         self.error: str | None = None
         self.updated_at = ""
         self.polling = False
@@ -549,18 +541,18 @@ class OrbitMaster:
                 changed.append((slot + 1, existing))
                 continue
             hole = next((slot for slot, item in enumerate(current) if not item or not item.get("mac")), None)
-            if hole is None:
-                hole = next((slot for slot, item in enumerate(current) if item and item.get("absent")), None)
-            if hole is None:
-                if len(current) >= _MAX_REMOTES:
-                    continue
-                current.append(row)
+            if hole is None and len(current) < _MAX_REMOTES:
+                current.append(None)
                 hole = len(current) - 1
-            else:
-                current[hole] = row
+            if hole is None:
+                self._note_full(index)
+                continue
+            current[hole] = row
             if mac:
                 positions[mac] = hole
             changed.append((hole + 1, row))
+            self._note_full(index)
+            self._save()
         if not changed:
             return None
         self.stations[index] = current
@@ -597,6 +589,7 @@ class OrbitMaster:
             "polling": self.polling,
             "error": self.error,
             "stale": list(self.stale),
+            "full": list(self.full),
             "updatedAt": self.updated_at,
             "count": sum(1 for group in self.stations for row in group if row and row.get("mac") and not row.get("absent")),
             "masterCounts": [
@@ -669,6 +662,33 @@ class OrbitMaster:
         self._save()
         self._ensure_loop()
 
+    def _note_full(self, index: int, occupied: int | None = None) -> None:
+        if occupied is None:
+            occupied = sum(1 for row in self.stations[index] if row and row.get("mac"))
+        full = occupied >= _MAX_REMOTES
+        self.full[index] = full
+        if full and not self._full_logged[index]:
+            log.warning("GE Master Station %s has 255 radios. Release a slot before another MAC can be stored.", index + 1)
+        self._full_logged[index] = full
+
+    def release_slot(self, master: int, slot: int) -> dict:
+        if not 0 <= int(master) <= 2:
+            raise ValueError("Choose GE Master Station 1, 2, or 3.")
+        master = int(master)
+        slot = int(slot)
+        if not 1 <= slot <= _MAX_REMOTES:
+            raise ValueError("Choose a remote from 1 to 255.")
+        group = self.stations[master]
+        if slot > len(group) or not group[slot - 1] or not group[slot - 1].get("mac"):
+            raise ValueError(f"Remote{slot} is already empty.")
+        released = group[slot - 1]
+        group[slot - 1] = None
+        while group and (group[-1] is None or not group[-1].get("mac")):
+            group.pop()
+        self._note_full(master)
+        self._save()
+        return released
+
     def _ensure_loop(self) -> None:
         if self.enabled:
             if self._task is None or self._task.done():
@@ -720,8 +740,12 @@ class OrbitMaster:
                         incoming.append(row)
                         if len(incoming) >= _MAX_REMOTES:
                             break
-                    stations[index] = assign_slots(self.stations[index], incoming)
+                    placed, added = assign_slots(self.stations[index], incoming)
+                    stations[index] = placed
                     self.stale[index] = False
+                    self._note_full(index, occupied=sum(1 for row in placed if row and row.get("mac")))
+                    if added:
+                        self._save()
                 if any(stations) or not errors:
                     self.stations = stations
                 error = "; ".join(errors)[:300]
