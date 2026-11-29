@@ -126,6 +126,13 @@ h2, h3 { margin: 0; font-weight: 600; }
 
 .mono { font-family: var(--mono); }
 
+.top-side {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+}
+
 .status {
   display: flex;
   align-items: center;
@@ -710,11 +717,13 @@ td.oid {
 }
 
 .text-btn {
-  border: 0;
+  border: 1px solid var(--line);
   background: transparent;
   color: var(--muted);
-  min-height: 32px;
-  padding: 0 4px;
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 999px;
+  flex: none;
 }
 
 .login {

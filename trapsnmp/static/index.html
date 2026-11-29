@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#101614" />
     <title>trapsnmp</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/static/styles.css" />
+    <link rel="stylesheet" href="/static/styles.css?v=2" />
   </head>
   <body>
     <header class="top">
@@ -23,11 +23,13 @@
       <p class="lede">
         Watch traps arrive, send a test into the same path, and read the result back from OPC UA.
       </p>
-      <p class="status" id="status">
-        <span class="dot" id="status-dot"></span>
-        <span id="status-text">Opening the trap receiver</span>
+      <div class="top-side">
+        <p class="status" id="status">
+          <span class="dot" id="status-dot"></span>
+          <span id="status-text">Opening the trap receiver</span>
+        </p>
         <button type="button" class="text-btn" id="sign-out">Sign out</button>
-      </p>
+      </div>
     </header>
 
     <nav class="nav" aria-label="Console">
