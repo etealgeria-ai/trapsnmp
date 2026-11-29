@@ -32,6 +32,10 @@ from pysnmp.hlapi.asyncio import (
 log = logging.getLogger("trapsnmp.radios")
 
 ENTRY = "1.3.6.1.4.1.4130.10.2.5.1.2.2.1"
+STATUS_ENTRY = "1.3.6.1.4.1.4130.10.2.5.1.2.1.1"
+ENDPOINT_ENTRY = "1.3.6.1.4.1.4130.10.2.5.1.2.3.1"
+LN_SLOTS = 4
+ENDPOINT_SLOTS = 32
 _HOST = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-]{0,252}$")
 
 
@@ -54,6 +58,48 @@ LINK_STATUS = {
     3: "authenticating",
     4: "associated",
     5: "disassociated",
+}
+RADIO_MODE = {
+    1: "standard",
+    2: "storeAndForward",
+    3: "transparent",
+    4: "packetWithMac",
+    5: "advanced",
+    7: "advancedPolling",
+    8: "multihop",
+    9: "streamingQam",
+}
+INIT_STATUS = {
+    0: "off",
+    1: "initializing",
+    2: "discovering",
+    3: "reprogramming",
+    4: "configuring",
+    5: "complete",
+    6: "error",
+}
+DEVICE_MODE = {
+    0: "remote",
+    1: "accessPoint",
+    2: "storeAndForward",
+    3: "test",
+}
+ACTIVE_MODULATION = {
+    0: "qpsk",
+    1: "qam16",
+    2: "qam64",
+    3: "automatic",
+}
+FEC_TYPE = {
+    0: "disabled",
+    1: "adaptiveGain",
+    2: "lowGain",
+}
+ALARM_BITS = {
+    23: "notCalibrated",
+    22: "synthesizerError",
+    16: "vswrFault",
+    0: "temperature",
 }
 MODULATION = {
     0: "unknown",
@@ -101,12 +147,73 @@ CONN_REM_COLUMNS = (
     ("25", "downMod", "mIfLnStatusConnRemStatsDwnMod", "mod"),
 )
 
+# mIfLnStatusEntry, indexed by ifIndex. OID 1.3.6.1.4.1.4130.10.2.5.1.2.1.1
+STATUS_COLUMNS = (
+    ("1", "link", "mIfLnLinkStatus", "link"),
+    ("2", "init", "mIfLnInitStatus", "init"),
+    ("3", "device", "mIfLnCurrentDeviceMode", "device"),
+    ("4", "alarms", "mIfLnAlarms", "alarm"),
+    ("5", "serial", "mIfLnSerialNumber", "uint"),
+    ("6", "firmware", "mIfLnFirmwareRevision", "text"),
+    ("7", "hardwareId", "mIfLnHardwareId", "uint"),
+    ("8", "hardwareRevision", "mIfLnHardwareRevision", "uint"),
+    ("9", "temperature", "mIfLnTemperature", "int"),
+    ("10", "apAddress", "mIfLnApInfoApAddress", "mac"),
+    ("11", "apIp", "mIfLnApInfoIpAddress", "ip"),
+    ("12", "connectedTime", "mIfLnApInfoConnectedTime", "int"),
+    ("13", "apRssi", "mIfLnApInfoRssi", "int"),
+    ("14", "apEvm", "mIfLnApInfoEvm", "uint"),
+    ("15", "apMod", "mIfLnApInfoMod", "mod"),
+    ("16", "macTxSuccess", "mIfLnMacStatsTxSuccess", "uint"),
+    ("17", "macTxQueueFull", "mIfLnMacStatsTxQueueFull", "uint"),
+    ("18", "macTxError", "mIfLnMacStatsTxError", "uint"),
+    ("19", "macTxRetry", "mIfLnMacStatsTxRetry", "uint"),
+    ("20", "macRxSuccess", "mIfLnMacStatsRxSuccess", "uint"),
+    ("21", "modemTxSuccess", "mIfLnModemStatsTxSuccess", "uint"),
+    ("22", "modemTxError", "mIfLnModemStatsTxError", "uint"),
+    ("23", "modemRxSuccess", "mIfLnModemStatsRxSuccess", "uint"),
+    ("24", "modemRxError", "mIfLnModemStatsRxError", "uint"),
+    ("25", "txFrequency", "mIfLnActiveTxFrequency", "text"),
+    ("26", "rxFrequency", "mIfLnActiveRxFrequency", "text"),
+    ("27", "channel", "mIfLnActiveChannel", "text"),
+    ("28", "activeMod", "mIfLnActiveModulation", "modtype"),
+    ("29", "fec", "mIfLnActiveFec", "fec"),
+    ("30", "lastRssi", "mIfLnLastRssi", "int"),
+    ("31", "lastEvm", "mIfLnLastEvm", "uint"),
+    ("32", "lastMod", "mIfLnLastMod", "mod"),
+    ("33", "lastRate", "mIfLnLastRate", "text"),
+    ("34", "activeNic", "mIfLnActiveNic", "bool"),
+    ("35", "radioMode", "mIfLnCurrentRadioMode", "radio"),
+)
+
+# mIfLnStatusEndpointEntry, indexed by ifIndex and endpoint MAC.
+ENDPOINT_COLUMNS = (
+    ("1", "address", "mIfLnStatusEndpointAddress", "mac"),
+    ("2", "ip", "mIfLnStatusEndpointIpAddress", "ip"),
+    ("3", "ttl", "mIfLnStatusEndpointTimeToLive", "uint"),
+    ("4", "remote", "mIfLnStatusEndpointRemAddress", "mac"),
+    ("5", "txPackets", "mIfLnStatusEndpointStatsTxPackets", "uint"),
+    ("6", "txBytes", "mIfLnStatusEndpointStatsTxBytes", "uint"),
+    ("7", "rxPackets", "mIfLnStatusEndpointStatsRxPackets", "uint"),
+    ("8", "rxBytes", "mIfLnStatusEndpointStatsRxBytes", "uint"),
+    ("9", "txError", "mIfLnStatusEndpointStatsTxError", "uint"),
+    ("10", "rxError", "mIfLnStatusEndpointStatsRxError", "uint"),
+    ("11", "txDrop", "mIfLnStatusEndpointStatsTxDrop", "uint"),
+    ("12", "rxDrop", "mIfLnStatusEndpointStatsRxDrop", "uint"),
+)
+
 _OPC_KIND = {
     "mac": "string",
     "ip": "string",
     "text": "string",
     "link": "string",
     "mod": "string",
+    "modtype": "string",
+    "init": "string",
+    "device": "string",
+    "fec": "string",
+    "radio": "string",
+    "alarm": "string",
     "int": "int",
     "uint": "uint",
     "bool": "bool",
@@ -115,8 +222,9 @@ _OPC_KIND = {
 def radio_display_name(name: str) -> str:
     """Short OPC UA display name. The node path keeps the MIB name."""
     prefix = "mIfLnStatusConnRem"
-    if name.startswith(prefix) and len(name) > len(prefix):
-        return name[len(prefix):]
+    for prefix in ("mIfLnStatusConnRem", "mIfLnStatusEndpoint", "mIfLn"):
+        if name.startswith(prefix) and len(name) > len(prefix):
+            return name[len(prefix):]
     return name
 
 
@@ -267,6 +375,18 @@ def _as_bool(value) -> bool | None:
     return None
 
 
+def _as_alarm(value) -> str | None:
+    number = _as_int(value)
+    if number is None:
+        raw = _octets(value)
+        if not raw:
+            text = _as_text(value)
+            return text or None
+        number = int.from_bytes(raw, "big")
+    names = [label for bit, label in sorted(ALARM_BITS.items()) if number & (1 << bit)]
+    return ",".join(names) if names else "none"
+
+
 def _decode(kind: str, value):
     if kind == "mac":
         return _as_mac(value) or None
@@ -285,6 +405,18 @@ def _decode(kind: str, value):
         return _as_enum(value, LINK_STATUS) or None
     if kind == "mod":
         return _as_enum(value, MODULATION) or None
+    if kind == "modtype":
+        return _as_enum(value, ACTIVE_MODULATION) or None
+    if kind == "init":
+        return _as_enum(value, INIT_STATUS) or None
+    if kind == "device":
+        return _as_enum(value, DEVICE_MODE) or None
+    if kind == "fec":
+        return _as_enum(value, FEC_TYPE) or None
+    if kind == "radio":
+        return _as_enum(value, RADIO_MODE) or None
+    if kind == "alarm":
+        return _as_alarm(value)
     if kind == "bool":
         return _as_bool(value)
     return None
@@ -302,6 +434,45 @@ def _blank_row(if_index: int, mac: str, index: str) -> dict:
         }
     )
     return row
+
+
+def rows_from_entry(binds: list[tuple[str, object]], entry: str, columns, *, mac_index: bool) -> list[dict]:
+    grouped: dict[str, dict] = {}
+    by_column = {column: (key, kind) for column, key, _name, kind in columns}
+    prefix = entry + "."
+    for oid, value in binds:
+        text = str(oid).lstrip(".")
+        if not text.startswith(prefix):
+            continue
+        column, _, index = text[len(prefix):].partition(".")
+        if column not in by_column or not index:
+            continue
+        row = grouped.get(index)
+        if row is None:
+            row = {key: None for _column, key, _name, _kind in columns}
+            row["ifIndex"] = 0
+            if mac_index:
+                parsed = parse_index(index)
+                if parsed is None:
+                    continue
+                row["ifIndex"], row["mac"] = parsed
+                row["address"] = parsed[1]
+            elif index.split(".", 1)[0].isdigit():
+                row["ifIndex"] = int(index.split(".", 1)[0])
+            grouped[index] = row
+        key, kind = by_column[column]
+        row[key] = _decode(kind, value)
+    return list(grouped.values())
+
+
+def column_values(row: dict | None, columns) -> list[tuple[str, object, str]]:
+    tags = [("if_index", "uint")] + [(name, _OPC_KIND[kind]) for _column, _key, name, kind in columns]
+    if row is None:
+        return [(name, _blank_opc(kind), kind) for name, kind in tags]
+    source = {"if_index": int(row.get("ifIndex") or 0)}
+    for _column, key, name, _kind in columns:
+        source[name] = row.get(key)
+    return [(name, _opc_value(source.get(name), kind), kind) for name, kind in tags]
 
 
 def rows_from_binds(binds: list[tuple[str, object]]) -> list[dict]:
@@ -429,6 +600,73 @@ def simulated_remotes(master: int, host: str, elapsed: float, stats: dict) -> li
     return rows
 
 
+def simulated_ln(master: int, host: str) -> dict:
+    return {
+        "ifIndex": 1,
+        "link": "associated",
+        "init": "complete",
+        "device": "accessPoint",
+        "alarms": "none",
+        "serial": 100000 + master,
+        "firmware": "4.6.1",
+        "hardwareId": 12,
+        "hardwareRevision": 3,
+        "temperature": 42 + master,
+        "apAddress": f"00:1A:8B:{master:02X}:00:01",
+        "apIp": host,
+        "connectedTime": 3600,
+        "apRssi": -62 - master,
+        "apEvm": 12,
+        "apMod": "qam16",
+        "macTxSuccess": 1000 * master,
+        "macTxQueueFull": 0,
+        "macTxError": 1,
+        "macTxRetry": 4,
+        "macRxSuccess": 900 * master,
+        "modemTxSuccess": 800 * master,
+        "modemTxError": 0,
+        "modemRxSuccess": 850 * master,
+        "modemRxError": 2,
+        "txFrequency": "450.000",
+        "rxFrequency": "460.000",
+        "channel": "1",
+        "activeMod": "automatic",
+        "fec": "adaptiveGain",
+        "lastRssi": -64 - master,
+        "lastEvm": 11,
+        "lastMod": "qam16",
+        "lastRate": "64",
+        "activeNic": True,
+        "radioMode": "standard",
+        "master": host,
+    }
+
+
+def simulated_endpoints(master: int, host: str) -> list[dict]:
+    rows = []
+    for number in range(1, 5):
+        mac = f"02:1A:8B:{master:02X}:00:{number:02X}"
+        remote = f"00:1A:8B:{master:02X}:00:{number:02X}"
+        rows.append({
+            "ifIndex": 1,
+            "mac": mac,
+            "address": mac,
+            "ip": f"10.{master}.20.{number}",
+            "ttl": 120,
+            "remote": remote,
+            "txPackets": 100 * number,
+            "txBytes": 1000 * number,
+            "rxPackets": 80 * number,
+            "rxBytes": 800 * number,
+            "txError": 0,
+            "rxError": 0,
+            "txDrop": 0,
+            "rxDrop": 0,
+            "master": host,
+        })
+    return rows
+
+
 def assign_slots(previous: list[dict], incoming: list[dict]) -> tuple[list[dict], list[str]]:
     """Keep each radio in the slot it already has. A missing radio stays put and is marked absent."""
     slots: list[dict | None] = []
@@ -489,6 +727,8 @@ class OrbitMaster:
         self.interval = 15
         self.active = [False, False, False]
         self.stations: list[list[dict]] = [[], [], []]
+        self.interfaces: list[list[dict]] = [[], [], []]
+        self.endpoints: list[list[dict]] = [[], [], []]
         self.stale = [False, False, False]
         self.full = [False, False, False]
         self._full_logged = [False, False, False]
@@ -654,6 +894,8 @@ class OrbitMaster:
                 for group in self.stations
             ],
             "stations": self.stations,
+            "interfaces": self.interfaces,
+            "endpoints": self.endpoints,
             "remotes": self.remotes,
             "table": ENTRY,
         }
@@ -755,10 +997,14 @@ class OrbitMaster:
             self.polling = True
             try:
                 stations: list[list[dict]] = [[], [], []]
+                interfaces: list[list[dict]] = [[], [], []]
+                endpoints: list[list[dict]] = [[], [], []]
                 errors: list[str] = []
                 for index, host in enumerate(self.hosts):
                     if not host or not self.active[index]:
                         stations[index] = list(self.stations[index])
+                        interfaces[index] = list(self.interfaces[index])
+                        endpoints[index] = list(self.endpoints[index])
                         continue
                     if is_loopback(host):
                         incoming = simulated_remotes(
@@ -767,12 +1013,16 @@ class OrbitMaster:
                             time.monotonic() - self._sim_t0,
                             self._sim_stats.setdefault(index, {}),
                         )
+                        interfaces[index] = [simulated_ln(index + 1, host)]
+                        endpoints[index] = simulated_endpoints(index + 1, host)
                     else:
                         try:
                             binds = await _walk(self._engine(), host, self.port, self.community)
                         except Exception as exc:
                             errors.append(f"{host}: {exc}")
                             stations[index] = list(self.stations[index])
+                            interfaces[index] = list(self.interfaces[index])
+                            endpoints[index] = list(self.endpoints[index])
                             self.stale[index] = True
                             continue
                         incoming = []
@@ -787,6 +1037,18 @@ class OrbitMaster:
                             incoming.append(row)
                             if len(incoming) >= _MAX_REMOTES:
                                 break
+                        try:
+                            status_binds = await _walk(self._engine(), host, self.port, self.community, STATUS_ENTRY)
+                            interfaces[index] = rows_from_entry(status_binds, STATUS_ENTRY, STATUS_COLUMNS, mac_index=False)[:LN_SLOTS]
+                        except Exception as exc:
+                            errors.append(f"{host} status: {exc}")
+                            interfaces[index] = list(self.interfaces[index])
+                        try:
+                            end_binds = await _walk(self._engine(), host, self.port, self.community, ENDPOINT_ENTRY)
+                            endpoints[index] = rows_from_entry(end_binds, ENDPOINT_ENTRY, ENDPOINT_COLUMNS, mac_index=True)[:ENDPOINT_SLOTS]
+                        except Exception as exc:
+                            errors.append(f"{host} endpoints: {exc}")
+                            endpoints[index] = list(self.endpoints[index])
                     placed, added = assign_slots(self.stations[index], incoming)
                     stations[index] = placed
                     self.stale[index] = False
@@ -795,6 +1057,8 @@ class OrbitMaster:
                         self._save()
                 if any(stations) or not errors:
                     self.stations = stations
+                    self.interfaces = interfaces
+                    self.endpoints = endpoints
                 error = "; ".join(errors)[:300]
                 if error != (self.error or ""):
                     if error:
@@ -820,11 +1084,11 @@ class OrbitMaster:
         return self._snmp
 
 
-async def _walk(engine, host: str, port: int, community: str) -> list[tuple[str, object]]:
+async def _walk(engine, host: str, port: int, community: str, base: str = ENTRY) -> list[tuple[str, object]]:
     target = UdpTransportTarget((host, port), timeout=2, retries=1)
     auth = CommunityData(community, mpModel=1)
     context = ContextData()
-    request = ObjectType(ObjectIdentity(ENTRY))
+    request = ObjectType(ObjectIdentity(base))
     try:
         return await _collect(
             bulkWalkCmd(engine, auth, target, context, 0, 25, request, lexicographicMode=False)

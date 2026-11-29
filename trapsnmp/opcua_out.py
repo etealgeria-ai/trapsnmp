@@ -13,7 +13,16 @@ from asyncua import Client, Server, ua
 
 from trapsnmp.opc_users import USER_POLICY, PasswordUsers
 from trapsnmp.pki import PROFILES, Pki
-from trapsnmp.radios import OPC_TAGS, radio_display_name, remote_opc_values
+from trapsnmp.radios import (
+    ENDPOINT_COLUMNS,
+    ENDPOINT_SLOTS,
+    LN_SLOTS,
+    OPC_TAGS,
+    STATUS_COLUMNS,
+    column_values,
+    radio_display_name,
+    remote_opc_values,
+)
 from trapsnmp.trap_tags import startup_nodes
 
 log = logging.getLogger("trapsnmp.opcua")
@@ -172,7 +181,20 @@ class OpcuaBridge:
                 )
                 self.nodes[node_key] = node
                 self.node_ids[node_key] = f"ns={idx};s={node_key}"
+                short = radio_display_name(browse)
+                if short != browse:
+                    await node.write_attribute(
+                        ua.AttributeIds.DisplayName,
+                        ua.DataValue(ua.Variant(ua.LocalizedText(short), ua.VariantType.LocalizedText)),
+                    )
                 return node
+
+            async def add_table(parent, key: str, browse: str, columns):
+                folder = await parent.add_object(ua.NodeId(key, idx), browse)
+                await add_var(folder, f"{key}.if_index", "if_index", 0, ua.VariantType.UInt32)
+                for _column, _field, name, kind in columns:
+                    opc_kind = {"mac": "string", "ip": "string", "text": "string", "link": "string", "mod": "string", "modtype": "string", "init": "string", "device": "string", "fec": "string", "radio": "string", "alarm": "string", "int": "int", "uint": "uint", "bool": "bool"}[kind]
+                    await add_var(folder, f"{key}.{name}", name, _TAG_INITIAL[opc_kind], _TAG_TYPES[opc_kind])
 
             await add_var(gateway, "Gateway.Listening", "Listening", False, ua.VariantType.Boolean)
             await add_var(gateway, "Gateway.UdpPort", "UdpPort", 0, ua.VariantType.UInt16)
@@ -208,6 +230,10 @@ class OpcuaBridge:
             await add_var(radios, "Radios.Error", "Error", "", ua.VariantType.String)
             for master in range(1, 4):
                 parent = await radios.add_object(ua.NodeId(f"Master{master}", idx), f"Master{master}")
+                for number in range(1, LN_SLOTS + 1):
+                    await add_table(parent, f"Master{master}.Ln{number}", f"Ln{number}", STATUS_COLUMNS)
+                for number in range(1, ENDPOINT_SLOTS + 1):
+                    await add_table(parent, f"Master{master}.Endpoint{number}", f"Endpoint{number}", ENDPOINT_COLUMNS)
                 for number in range(1, REMOTE_TAG_COUNT + 1):
                     folder = await parent.add_object(
                         ua.NodeId(f"Master{master}.Remote{number}", idx),
@@ -413,6 +439,18 @@ class OpcuaBridge:
             "upstreamStatus": values["Upstream.Status"],
         }
 
+    def _master_child(self, folder: str) -> bool:
+        master, _, child = folder.partition(".")
+        if master not in ("Master1", "Master2", "Master3") or not child or "." in child:
+            return False
+        if child.startswith("Ln") and child[2:].isdigit():
+            return 1 <= int(child[2:]) <= LN_SLOTS
+        if child.startswith("Endpoint") and child[8:].isdigit():
+            return 1 <= int(child[8:]) <= ENDPOINT_SLOTS
+        if child.startswith("Remote") and child[6:].isdigit():
+            return 1 <= int(child[6:]) <= REMOTE_TAG_COUNT
+        return False
+
     async def browse(self, folder: str, query: str = "") -> dict:
         if not self.ready:
             return {
@@ -432,13 +470,13 @@ class OpcuaBridge:
             folders = ["Master1", "Master2", "Master3"]
             keys = [key for key in self.nodes if key.startswith("Radios.")]
         elif folder in ("Master1", "Master2", "Master3"):
-            folders = [f"Remote{number}" for number in range(1, REMOTE_TAG_COUNT + 1)]
+            folders = (
+                [f"Ln{number}" for number in range(1, LN_SLOTS + 1)]
+                + [f"Endpoint{number}" for number in range(1, ENDPOINT_SLOTS + 1)]
+                + [f"Remote{number}" for number in range(1, REMOTE_TAG_COUNT + 1)]
+            )
             keys = []
-        elif (
-            folder.startswith(("Master1.Remote", "Master2.Remote", "Master3.Remote"))
-            and folder.split(".", 1)[1][6:].isdigit()
-            and 1 <= int(folder.split(".", 1)[1][6:]) <= REMOTE_TAG_COUNT
-        ):
+        elif self._master_child(folder):
             keys = [key for key in self.nodes if key.startswith(folder + ".")]
         elif folder.startswith("Remote") and folder[6:].isdigit() and 1 <= int(folder[6:]) <= REMOTE_TAG_COUNT:
             keys = [key for key in self.nodes if key.startswith(folder + ".")]
@@ -788,11 +826,28 @@ class OpcuaBridge:
                         written += 1
                     except Exception:
                         log.exception("remote tag write failed for Master%s.Remote%s.%s", master, number, name)
+            written += await self._write_mib(master, "Ln", LN_SLOTS, STATUS_COLUMNS, (snap.get("interfaces") or [[], [], []])[master - 1], offline)
+            written += await self._write_mib(master, "Endpoint", ENDPOINT_SLOTS, ENDPOINT_COLUMNS, (snap.get("endpoints") or [[], [], []])[master - 1], offline)
         for key in list(self._radio_keys):
             if key in current:
                 continue
             written += await self._put_radio(key, f"Radios.{key}.Present", "Present", False, "bool")
         self._radio_keys = current
+        return written
+
+    async def _write_mib(self, master: int, label: str, limit: int, columns, rows, offline: bool) -> int:
+        written = 0
+        group = list(rows or [])
+        status = ua.StatusCodes.UncertainNoCommunicationLastUsableValue if offline else None
+        for number, row in enumerate(group[:limit], start=1):
+            if not row:
+                continue
+            for name, value, kind in column_values(row, columns):
+                try:
+                    await self._write(f"Master{master}.{label}{number}.{name}", value, _TAG_TYPES[kind], status)
+                    written += 1
+                except Exception:
+                    log.exception("MIB write failed for Master%s.%s%s.%s", master, label, number, name)
         return written
 
     async def _put_radio(self, key: str, address: str, browse: str, value, kind: str) -> int:

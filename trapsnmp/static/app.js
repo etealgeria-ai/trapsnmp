@@ -769,6 +769,12 @@ function opcTree() {
       for (const name of ["Master1", "Master2", "Master3"]) {
         parts.push(button(name, name, "master", true));
         if (open[name]) {
+          for (let index = 1; index <= 4; index += 1) {
+            parts.push(button(`${name}.Ln${index}`, `Ln${index}`, "remote", false));
+          }
+          for (let index = 1; index <= 32; index += 1) {
+            parts.push(button(`${name}.Endpoint${index}`, `Endpoint${index}`, "remote", false));
+          }
           for (let index = 1; index <= 255; index += 1) {
             parts.push(button(`${name}.Remote${index}`, `Remote${index}`, "remote", false));
           }
