@@ -306,7 +306,7 @@ def _apply(service, parser: configparser.ConfigParser) -> None:
         item = parser["agent"]
         agent = service.agent
         agent.enabled = _bool(item.get("enabled"), True)
-        agent.active = _bool(item.get("active"), True)
+        agent.active = _bool(item.get("active"), False)
         agent.accept_all = _bool(item.get("accept_all"), True)
         agent._store["enabled"] = agent.enabled
         comparison = item.get("comparison", agent.comparison)

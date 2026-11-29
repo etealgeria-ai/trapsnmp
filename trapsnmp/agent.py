@@ -144,7 +144,7 @@ class SnmpAgent:
         self.listening = False
         self.error: str | None = None
         self.enabled = True
-        self.active = True
+        self.active = False
         self.accept_all = True
         self.hosts: list[str] = []
         self.communities: list[dict] = [
