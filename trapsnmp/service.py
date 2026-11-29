@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from trapsnmp import __version__
 from trapsnmp.agent import SnmpAgent
 from trapsnmp.catalog import OID_RE, PRESETS, classify_trap, display_value, oid_name
-from trapsnmp.radios import CONN_REM_COLUMNS, ENTRY, LINK_STATUS, MASTER_COUNT, MODULATION, OrbitMaster, slot_fields
+from trapsnmp.radios import CONN_REM_COLUMNS, ENTRY, LINK_STATUS, MASTER_COUNT, MODULATION, OrbitMaster, SIMULATED_OID, slot_fields
 from trapsnmp.trap_tags import TrapTags
 from trapsnmp.opcua_out import NS_URI, REMOTE_TAG_COUNT, OpcuaBridge
 from trapsnmp.pki import RENEW_DAYS
@@ -46,6 +46,8 @@ def _remote_varbinds(row: dict) -> list[tuple[str, str, str]]:
         else:
             kind_name, text = "string", "" if value is None else str(value)
         binds.append((f"{_REM}.{column}.{index}", kind_name, text))
+    if row.get("simulated"):
+        binds.append((SIMULATED_OID, "string", "simulated"))
     return binds
 
 
@@ -141,20 +143,21 @@ class Service:
         if community:
             self.snmp.allow(community)
 
-    def persist(self, *, remotes_only: bool = False) -> None:
+    def persist(self, *, remotes_only: bool = False) -> bool:
         now = time.monotonic()
         if remotes_only and now - self._remotes_saved_at < 60:
             self._remotes_dirty = True
             self._arm_remote_save()
-            return
+            return False
         try:
             save_settings(self)
         except OSError as exc:
             log.exception("could not save settings")
             self._trace(f"Could not save settings to {ini_path()}: {exc}")
-            return
+            return False
         self._remotes_saved_at = now
         self._remotes_dirty = False
+        return True
 
     def _arm_remote_save(self) -> None:
         if self._remote_save_task is not None and not self._remote_save_task.done():
@@ -391,6 +394,7 @@ class Service:
                     "temp": int(round(38 + 6 * math.sin(angle + number / 8) + random.randint(-2, 2))),
                     "alarmed": random.random() < 0.08,
                     "oid": f"{ENTRY}.6.{index}",
+                    "simulated": True,
                     **stats,
                 }
             )

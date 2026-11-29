@@ -587,6 +587,7 @@ def simulated_remotes(master: int, host: str, elapsed: float, stats: dict) -> li
             "key": mac.replace(":", ""),
             "index": index,
             "address": mac,
+            "simulated": True,
             "ip": ip,
             "allIp": ip,
             "name": f"ORBIT-{number}",
@@ -663,6 +664,7 @@ def simulated_endpoints(master: int, host: str) -> list[dict]:
             "ifIndex": 1,
             "mac": mac,
             "address": mac,
+            "simulated": True,
             "ip": f"10.{master}.20.{number}",
             "ttl": 120,
             "remote": remote,
@@ -684,26 +686,43 @@ def _mac_key(value) -> str:
     return _as_mac(value) or str(value or "").strip().upper()
 
 
-def is_simulated_mac(value) -> bool:
-    """MACs produced by the RSSI sine and the localhost preview. They are not physical radios."""
-    mac = _mac_key(value)
-    parts = mac.split(":")
-    if len(parts) != 6 or parts[0] != "00" or parts[1] != "1A" or parts[2] != "8B":
+SIMULATED_OID = "1.3.6.1.4.1.30144.12.3.1.0"
+
+
+def is_simulated(row) -> bool:
+    """True only when the generator marked the row. A MAC prefix is not enough."""
+    return bool(isinstance(row, dict) and row.get("simulated"))
+
+
+def _newer_than(row: dict, moment: float | None) -> bool:
+    if moment is None:
         return False
     try:
-        master = int(parts[3], 16)
-    except ValueError:
+        return float(row.get("revised") or 0) > moment
+    except (TypeError, ValueError):
         return False
-    return 1 <= master <= MASTER_COUNT
 
 
-def assign_slots(previous: list[dict], incoming: list[dict], limit: int = _MAX_REMOTES) -> tuple[list[dict], list[str], list[str]]:
-    """Keep each MAC in the slot it already has. A missing device stays put and is marked absent.
+def assign_slots(
+    previous: list[dict],
+    incoming: list[dict],
+    limit: int = _MAX_REMOTES,
+    *,
+    complete: bool = False,
+    claimed: set[str] | None = None,
+    as_of: float | None = None,
+) -> tuple[list[dict], list[str], list[str]]:
+    """Keep each MAC in the slot it already has.
 
-    An existing MAC is never moved, released, or given to another radio. A new MAC
-    may use only a slot that has never held one. When every slot is taken, the new
-    MAC is returned in the rejected list and the table is left unchanged.
+    complete=False is a partial update, used for one trap. Only the MACs in
+    the update change. Every other slot is left as it was, including absent.
+    complete=True is a full inventory, used after a poll has collected the
+    whole table. A MAC missing from that table is marked absent, unless a
+    trap updated it after the poll started.
+
+    An existing MAC is never moved, released, or given to another radio.
     """
+    owned = set(claimed or ())
     slots: list[dict | None] = []
     by_mac: dict[str, int] = {}
     added: list[str] = []
@@ -724,13 +743,18 @@ def assign_slots(previous: list[dict], incoming: list[dict], limit: int = _MAX_R
         by_mac[mac] = len(slots) - 1
     seen: set[str] = set()
     for row in incoming:
-        mac = _mac_key(row.get("mac"))
-        if is_simulated_mac(mac):
+        if is_simulated(row):
             continue
+        mac = _mac_key(row.get("mac"))
         if mac and mac in by_mac:
             current = slots[by_mac[mac]] or {}
+            if _newer_than(current, as_of):
+                current["absent"] = False
+                slots[by_mac[mac]] = current
+                seen.add(mac)
+                continue
             for key, value in row.items():
-                if key == "simulated":
+                if key in ("simulated", "revised"):
                     continue
                 if value not in (None, ""):
                     current[key] = value
@@ -741,6 +765,8 @@ def assign_slots(previous: list[dict], incoming: list[dict], limit: int = _MAX_R
             slots[by_mac[mac]] = current
             seen.add(mac)
             continue
+        if not mac or mac in owned:
+            continue
         placed = None
         for index, current in enumerate(slots):
             if current is None or not _mac_key(current.get("mac")):
@@ -748,26 +774,32 @@ def assign_slots(previous: list[dict], incoming: list[dict], limit: int = _MAX_R
                 break
         if placed is None:
             if len(slots) >= limit:
-                if mac:
-                    rejected.append(mac)
+                rejected.append(mac)
                 continue
             slots.append(None)
             placed = len(slots) - 1
         fresh = dict(row)
         fresh.pop("simulated", None)
-        if mac:
-            fresh["mac"] = mac
-            if _as_mac(fresh.get("address")):
-                fresh["address"] = mac
+        fresh["mac"] = mac
+        if _as_mac(fresh.get("address")):
+            fresh["address"] = mac
         fresh["absent"] = False
         slots[placed] = fresh
-        if mac:
-            by_mac[mac] = placed
-            seen.add(mac)
-            added.append(mac)
-    for row in slots:
-        if row and _mac_key(row.get("mac")) and _mac_key(row.get("mac")) not in seen:
-            row["absent"] = True
+        by_mac[mac] = placed
+        owned.add(mac)
+        seen.add(mac)
+        added.append(mac)
+    if complete:
+        for row in slots:
+            if not row or not _mac_key(row.get("mac")):
+                continue
+            mac = _mac_key(row.get("mac"))
+            if mac in seen:
+                continue
+            if _newer_than(row, as_of):
+                row["absent"] = False
+            else:
+                row["absent"] = True
     while slots and (slots[-1] is None or not _mac_key(slots[-1].get("mac"))):
         slots.pop()
     return slots, added, rejected
@@ -816,9 +848,41 @@ class OrbitMaster:
     def host(self, value: str) -> None:
         self.hosts[0] = str(value or "").strip()
 
-    def _save(self) -> None:
-        if self.on_save:
-            self.on_save()
+    def _save(self) -> bool:
+        if not self.on_save:
+            return True
+        result = self.on_save()
+        return result is not False
+
+    def _drop_unconfirmed(self, tables: list[list], fresh: dict[int, set[str]]) -> None:
+        """Remove MACs that were not stored, without moving any slot that was."""
+        for index, macs in fresh.items():
+            if not macs or index >= len(tables):
+                continue
+            kept = []
+            for row in tables[index]:
+                if row and _mac_key(row.get("mac")) in macs:
+                    kept.append(None)
+                else:
+                    kept.append(row)
+            while kept and (kept[-1] is None or not _mac_key(kept[-1].get("mac"))):
+                kept.pop()
+            tables[index] = kept
+
+    def _claimed(self, index: int, extra: set[str], tables: list[list] | None = None) -> set[str]:
+        """MAC addresses that already belong to a different master."""
+        found = set(extra)
+        groups = tables if tables is not None else self.stations
+        for other, rows in enumerate(groups):
+            if other == index:
+                continue
+            for row in rows or []:
+                if not row:
+                    continue
+                mac = _mac_key(row.get("mac"))
+                if mac:
+                    found.add(mac)
+        return found
 
     def _host_ip(self, host: str) -> str:
         if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", host):
@@ -887,10 +951,12 @@ class OrbitMaster:
 
     def apply_trap(self, source: str, binds: list[tuple[str, object]]) -> list[tuple[int, list[tuple[int, dict]]]]:
         """Update remotes from a trap. The source IP selects a master, and a known MAC selects its slot."""
+        if any(str(oid).lstrip(".") == SIMULATED_OID for oid, _value in binds):
+            return []
         incoming = [
             row
             for row in self._macs_in_trap(binds)
-            if not is_simulated_mac(row.get("mac"))
+            if not is_simulated(row)
         ]
         if not incoming:
             return []
@@ -917,8 +983,18 @@ class OrbitMaster:
         results: list[tuple[int, list[tuple[int, dict]]]] = []
         for index, rows in grouped.items():
             wanted = {_mac_key(row.get("mac")) for row in rows}
-            placed, added, rejected = assign_slots(self.stations[index], rows)
+            before = {_mac_key(row.get("mac")) for row in self.stations[index] if row and row.get("mac")}
+            placed, added, rejected = assign_slots(
+                self.stations[index],
+                rows,
+                complete=False,
+                claimed=self._claimed(index, set()),
+            )
             self._alarm_full(index, "remote", rejected, _MAX_REMOTES)
+            now = time.monotonic()
+            for row in placed:
+                if row and _mac_key(row.get("mac")) in wanted:
+                    row["revised"] = now
             changed = [
                 (slot, row)
                 for slot, row in enumerate(placed, start=1)
@@ -927,8 +1003,18 @@ class OrbitMaster:
             if not changed and not added:
                 continue
             self.stations[index] = placed
-            if added:
-                self._save()
+            if added and not self._save():
+                kept = []
+                added_set = set(added)
+                for row in placed:
+                    if row and _mac_key(row.get("mac")) in added_set and _mac_key(row.get("mac")) not in before:
+                        kept.append(None)
+                    else:
+                        kept.append(row)
+                while kept and (kept[-1] is None or not _mac_key(kept[-1].get("mac"))):
+                    kept.pop()
+                self.stations[index] = kept
+                changed = [item for item in changed if _mac_key(item[1].get("mac")) not in added_set]
             if changed:
                 results.append((index + 1, changed))
         if results:
@@ -1105,6 +1191,11 @@ class OrbitMaster:
                 endpoints: list[list[dict]] = [[] for _ in range(MASTER_COUNT)]
                 errors: list[str] = []
                 need_save = False
+                poll_at = time.monotonic()
+                claimed_remotes: set[str] = set()
+                claimed_endpoints: set[str] = set()
+                fresh_remotes: dict[int, set[str]] = {}
+                fresh_endpoints: dict[int, set[str]] = {}
                 for index, host in enumerate(self.hosts):
                     if not host or not self.active[index]:
                         stations[index] = list(self.stations[index])
@@ -1167,14 +1258,31 @@ class OrbitMaster:
                         errors.append(f"{host} endpoints: {exc}")
                         endpoints[index] = list(self.endpoints[index])
                         incoming_end = None
-                    placed, added, rejected = assign_slots(self.stations[index], incoming)
+                    placed, added, rejected = assign_slots(
+                        self.stations[index],
+                        incoming,
+                        complete=True,
+                        claimed=self._claimed(index, claimed_remotes),
+                        as_of=poll_at,
+                    )
+                    claimed_remotes.update(added)
+                    if added:
+                        fresh_remotes.setdefault(index, set()).update(added)
                     self._alarm_full(index, "remote", rejected, _MAX_REMOTES)
                     stations[index] = placed
                     end_added: list[str] = []
                     if incoming_end is not None:
                         end_placed, end_added, end_rejected = assign_slots(
-                            self.endpoints[index], incoming_end, ENDPOINT_SLOTS
+                            self.endpoints[index],
+                            incoming_end,
+                            ENDPOINT_SLOTS,
+                            complete=True,
+                            claimed=self._claimed(index, claimed_endpoints, self.endpoints),
+                            as_of=poll_at,
                         )
+                        claimed_endpoints.update(end_added)
+                        if end_added:
+                            fresh_endpoints.setdefault(index, set()).update(end_added)
                         self._alarm_full(index, "endpoint", end_rejected, ENDPOINT_SLOTS)
                         endpoints[index] = end_placed
                     self.stale[index] = False
@@ -1182,18 +1290,33 @@ class OrbitMaster:
                     if added or end_added:
                         need_save = True
                 if any(stations) or not errors:
+                    seen_remotes: set[str] = set()
                     for index in range(MASTER_COUNT):
-                        # A trap may have stored a MAC while this walk was running.
-                        live = [row for row in stations[index] if row and row.get("mac") and not row.get("absent")]
-                        stations[index], extra, rejected = assign_slots(self.stations[index], live)
+                        live = [
+                            row
+                            for row in stations[index]
+                            if row and row.get("mac") and not row.get("absent") and not is_simulated(row)
+                        ]
+                        stations[index], extra, rejected = assign_slots(
+                            self.stations[index],
+                            live,
+                            complete=True,
+                            claimed=self._claimed(index, seen_remotes),
+                            as_of=poll_at,
+                        )
                         self._alarm_full(index, "remote", rejected, _MAX_REMOTES)
                         if extra:
                             need_save = True
+                            fresh_remotes.setdefault(index, set()).update(extra)
+                        seen_remotes.update(
+                            _mac_key(row.get("mac")) for row in stations[index] if row and row.get("mac")
+                        )
                     self.stations = stations
                     self.interfaces = interfaces
                     self.endpoints = endpoints
-                    if need_save:
-                        self._save()
+                    if need_save and not self._save():
+                        self._drop_unconfirmed(self.stations, fresh_remotes)
+                        self._drop_unconfirmed(self.endpoints, fresh_endpoints)
                 error = "; ".join(errors)[:300]
                 if error != (self.error or ""):
                     if error:
