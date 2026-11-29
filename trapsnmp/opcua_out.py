@@ -452,10 +452,16 @@ class OpcuaBridge:
         items = []
         for key in keys[:300]:
             try:
-                raw = await self.nodes[key].read_value()
+                data_value = await self.nodes[key].read_data_value(False)
+                raw = None if data_value.Value is None else data_value.Value.Value
+                code = data_value.StatusCode
+                quality = code.name if code is not None and getattr(code, "value", 0) else ""
             except Exception:
                 raw = None
+                quality = ""
             kind, text = _opc_text(raw)
+            if quality and quality != "Good":
+                text = f"{text} ({quality})" if text else quality
             items.append(
                 {
                     "name": key.split(".")[-1] if "." in key else key,
