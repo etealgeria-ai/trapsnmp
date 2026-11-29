@@ -205,6 +205,7 @@ function renderDiag(data) {
     [count("wrongAuth") + count("wrongPriv"), "wrong v3 passphrase"],
     [count("wrongLevel"), "wrong v3 security level"],
   ].filter(([n]) => n > 0);
+  const agent = data.agent || {};
   const rows = [
     check(snmp.listening, "SNMP socket", snmp.listening ? `UDP ${snmp.port}` : (snmp.error || "Not listening")),
     check(snmp.port === 161 ? "pass" : "warn", "UDP port", snmp.port === 161 ? "161" : (snmp.note || `Using ${snmp.port || "—"}`)),
@@ -212,7 +213,7 @@ function renderDiag(data) {
     check((snmp.users || []).length > 0, "SNMPv3", users || "No user"),
     check(losses.length ? "warn" : "pass", "Lost traps", losses.length ? losses.map(([n, why]) => `${n} ${why}`).join(" · ") : "None dropped or rejected"),
     check(opc.ready, "OPC UA server", opc.ready ? `${opc.endpoint} · ${opc.security}` : (opc.error || "Starting")),
-    check(data.agent?.listening, "SNMP agent", data.agent?.listening ? `UDP ${data.agent.port} · ${data.agent.objectId}` : (data.agent?.error || "Not listening")),
+    check(agent.listening ? "running" : "stopped", "SNMP agent", agent.listening ? `RUNNING · UDP ${agent.port} · ${agent.objectId}` : "STOPPED"),
     check(readback.enabled === false ? "warn" : readback.ok, "Internal session", readback.enabled === false ? "Stopped: yes" : "Stopped: no"),
   ];
   if (readback.enabled === false) {
@@ -231,7 +232,7 @@ function renderDiag(data) {
   }
   host.innerHTML = `<div class="checks">${rows.map((row) => `
     <div class="check">
-      <span class="check-state ${row.kind}">${row.kind === "pass" ? "Pass" : row.kind === "warn" ? "Check" : "Fail"}</span>
+      <span class="check-state ${row.kind}">${row.label}</span>
       <span class="check-name">${esc(row.name)}</span>
       <span class="check-detail">${esc(row.detail)}</span>
     </div>
@@ -242,8 +243,9 @@ function renderDiag(data) {
 }
 
 function check(kind, name, detail) {
-  const label = kind === true || kind === "pass" ? "pass" : kind === "warn" ? "warn" : "fail";
-  return { kind: label, name, detail };
+  const label = kind === true || kind === "pass" ? "pass" : kind === "warn" ? "warn" : kind === "running" ? "running" : kind === "stopped" ? "stopped" : "fail";
+  const text = { pass: "Pass", warn: "Check", running: "Running", stopped: "Stopped", fail: "Fail" }[label];
+  return { kind: label, label: text, name, detail };
 }
 
 function uptime(iso) {
@@ -263,9 +265,12 @@ function renderReport(report) {
   host.innerHTML = `
     <h3 class="subhead">Last loopback · ${esc(report.ms)} ms</h3>
     <div class="checks">${steps.map((step) => {
-      const skipped = !!step.skipped;
-      const state = skipped ? "warn" : step.ok ? "pass" : "fail";
-      const label = skipped ? "Skip" : step.ok ? "Pass" : "Fail";
+      const agent = step.name === "SNMP agent";
+      const running = agent && step.status === "RUNNING";
+      const stopped = agent && step.status !== "RUNNING";
+      const skipped = !!step.skipped && !agent;
+      const state = running ? "running" : stopped ? "stopped" : skipped ? "warn" : step.ok ? "pass" : "fail";
+      const label = running ? "Running" : stopped ? "Stopped" : skipped ? "Skip" : step.ok ? "Pass" : "Fail";
       return `
       <div class="check">
         <span class="check-state ${state}">${label}</span>

@@ -676,7 +676,7 @@ td.oid {
 
 .check {
   display: grid;
-  grid-template-columns: 4.5rem minmax(8rem, 11rem) minmax(0, 1fr);
+  grid-template-columns: 5.4rem minmax(8rem, 11rem) minmax(0, 1fr);
   gap: 8px 12px;
   align-items: baseline;
   padding: 10px 0;
@@ -690,8 +690,8 @@ td.oid {
   text-transform: uppercase;
 }
 
-.check-state.pass { color: var(--brass-2); }
-.check-state.warn { color: var(--brass); }
+.check-state.pass, .check-state.running { color: var(--brass-2); }
+.check-state.warn, .check-state.stopped { color: var(--brass); }
 .check-state.fail { color: var(--alarm); }
 
 .check-name { font-weight: 600; }

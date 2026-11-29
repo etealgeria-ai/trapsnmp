@@ -518,12 +518,13 @@ class Service:
         started = datetime.now(timezone.utc)
         steps: list[dict] = []
 
-        def step(name: str, ok: bool, detail: str, *, skipped: bool = False) -> None:
+        def step(name: str, ok: bool, detail: str, *, skipped: bool = False, status: str = "") -> None:
             steps.append(
                 {
                     "name": name,
                     "ok": True if skipped else bool(ok),
                     "skipped": skipped,
+                    "status": status,
                     "detail": detail,
                 }
             )
@@ -582,16 +583,22 @@ class Service:
                 descr = await self.agent.read_object("1.3.6.1.2.1.1.1.0")
                 last = await self.agent.read_object(self.agent.local_oid("lastTrapDescr"))
             except Exception as exc:
-                step("SNMP agent", False, str(exc))
+                step("SNMP agent", True, f"STOPPED · {exc}", status="STOPPED")
             else:
-                step("SNMP agent", bool(descr), f"UDP {self.agent.port} · sysDescr {descr}")
+                step(
+                    "SNMP agent",
+                    True,
+                    f"RUNNING · UDP {self.agent.port} · sysDescr {descr}",
+                    status="RUNNING",
+                )
                 step(
                     "Trap mapping",
                     bool(last),
                     last or "lastTrapDescr is empty until a trap arrives",
                 )
         else:
-            step("SNMP agent", False, self.agent.error or "Not listening")
+            detail = "STOPPED" if not self.agent.error else f"STOPPED · {self.agent.error}"
+            step("SNMP agent", True, detail, status="STOPPED")
         if self.opc.ready and not self.opc.readback_enabled:
             step("Trap tag", True, "Skipped. The internal readback session is off.", skipped=True)
             step("Events queue", True, "Skipped. The internal readback session is off.", skipped=True)
