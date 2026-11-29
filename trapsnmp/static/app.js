@@ -769,19 +769,19 @@ function opcTree() {
       for (const name of ["Master1", "Master2", "Master3"]) {
         parts.push(button(name, name, "master", true));
         if (open[name]) {
-          parts.push(button(`${name}.Ln`, "Ln", "master", true));
+          parts.push(button(`${name}.Ln`, "Ln", "group", true));
           if (open[`${name}.Ln`]) {
             for (let index = 1; index <= 4; index += 1) {
               parts.push(button(`${name}.Ln${index}`, `Ln${index}`, "remote", false));
             }
           }
-          parts.push(button(`${name}.Endpoints`, "Endpoints", "master", true));
+          parts.push(button(`${name}.Endpoints`, "Endpoints", "group", true));
           if (open[`${name}.Endpoints`]) {
             for (let index = 1; index <= 1024; index += 1) {
               parts.push(button(`${name}.Endpoint${index}`, `Endpoint${index}`, "remote", false));
             }
           }
-          parts.push(button(`${name}.Remotes`, "Remotes", "master", true));
+          parts.push(button(`${name}.Remotes`, "Remotes", "group", true));
           if (open[`${name}.Remotes`]) {
             for (let index = 1; index <= 255; index += 1) {
               parts.push(button(`${name}.Remote${index}`, `Remote${index}`, "remote", false));
