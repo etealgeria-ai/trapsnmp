@@ -548,10 +548,11 @@ class OpcuaBridge:
             "varbinds": trap["varbinds"],
         }
         encoded = json.dumps(payload, separators=(",", ":"))
-        sent_current = False
         if time.monotonic() < self._forward_pause_until:
             self._remember_forward(encoded)
             return "queued"
+        batch: list[str] = []
+        written = 0
         try:
             async with self._forward_lock:
                 if time.monotonic() < self._forward_pause_until:
@@ -559,28 +560,27 @@ class OpcuaBridge:
                     return "queued"
                 client = await asyncio.wait_for(self._forward_client(), 4.0)
                 node = client.get_node(self.upstream["nodeId"])
-                await asyncio.wait_for(node.write_value(encoded, ua.VariantType.String), 4.0)
-                self.upstream["forwarded"] += 1
-                sent_current = True
-                while self._forward_queue:
-                    waiting = self._forward_queue.popleft()
-                    await asyncio.wait_for(node.write_value(waiting, ua.VariantType.String), 4.0)
+                batch = list(self._forward_queue)
+                self._forward_queue.clear()
+                batch.append(encoded)
+                for item in batch:
+                    await asyncio.wait_for(node.write_value(item, ua.VariantType.String), 4.0)
+                    written += 1
                     self.upstream["forwarded"] += 1
         except Exception as exc:
             reason = str(exc).strip() or "Upstream did not answer"
             self._forward_pause_until = time.monotonic() + 10
             self._forward_pause_reason = reason
-            if not sent_current:
-                self._remember_forward(encoded)
+            leftover = batch[written:] if batch else [encoded]
+            for item in leftover:
+                self._remember_forward(item)
             try:
                 async with self._forward_lock:
                     await self._drop_forwarder()
             except Exception:
                 log.exception("could not close the upstream client")
             log.warning("upstream write failed: %s", reason)
-            if not sent_current:
-                return "queued"
-            return self._forward_failed(reason)
+            return "queued"
         waiting = len(self._forward_queue)
         self.upstream["status"] = "Last write succeeded" if not waiting else f"Last write succeeded. {waiting} still waiting"
         try:
@@ -672,7 +672,23 @@ class OpcuaBridge:
     async def write_rssi_wave(self, rows: list[dict]) -> None:
         await self.write_stations([rows, [], []])
 
-    async def write_stations(self, stations: list[list[dict]]) -> None:
+    async def mark_master(self, master: int, rows: list, status) -> None:
+        if status == "bad":
+            status = ua.StatusCodes.BadOutOfService
+        elif status == "uncertain":
+            status = ua.StatusCodes.UncertainLastUsableValue
+        if not self.ready:
+            return
+        for number, remote in enumerate(list(rows)[:REMOTE_TAG_COUNT], start=1):
+            if not remote or not remote.get("mac"):
+                continue
+            for name, value, kind in remote_opc_values(remote):
+                try:
+                    await self._write(f"Master{master}.Remote{number}.{name}", value, _TAG_TYPES[kind], status)
+                except Exception:
+                    log.exception("remote quality write failed for Master%s.Remote%s.%s", master, number, name)
+
+    async def write_stations(self, stations: list[list[dict]], *, uncertain: bool = False) -> None:
         if not self.ready:
             return
         groups = list(stations[:3])
@@ -685,9 +701,17 @@ class OpcuaBridge:
             log.exception("radio count write failed")
         for master, rows in enumerate(groups, start=1):
             for number, row in enumerate(rows[:REMOTE_TAG_COUNT], start=1):
+                if not row or not row.get("mac"):
+                    continue
+                if row.get("absent"):
+                    status = ua.StatusCodes.BadOutOfService
+                elif uncertain:
+                    status = ua.StatusCodes.UncertainLastUsableValue
+                else:
+                    status = None
                 for name, value, kind in remote_opc_values(row):
                     try:
-                        await self._write(f"Master{master}.Remote{number}.{name}", value, _TAG_TYPES[kind])
+                        await self._write(f"Master{master}.Remote{number}.{name}", value, _TAG_TYPES[kind], status)
                     except Exception:
                         log.exception("rssi wave write failed for Master%s.Remote%s.%s", master, number, name)
 
@@ -818,10 +842,7 @@ class OpcuaBridge:
             await self.nodes[key].write_value(value, variant)
             return
         await self.nodes[key].write_value(
-            ua.DataValue(
-                Value=ua.Variant(value, variant),
-                StatusCode=ua.StatusCode(value=status),
-            )
+            ua.DataValue(ua.Variant(value, variant), ua.StatusCode(status))
         )
 
     async def _connect_reader(self) -> None:

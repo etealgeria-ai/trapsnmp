@@ -12,6 +12,7 @@ import asyncio
 import logging
 import re
 import socket
+import threading
 import time
 from datetime import datetime, timezone
 
@@ -405,6 +406,18 @@ def assign_slots(previous: list[dict], incoming: list[dict]) -> list[dict]:
                 placed = index
                 break
         if placed is None:
+            incoming_macs = {str(item.get("mac") or "") for item in incoming if item.get("mac")}
+            reusable = []
+            for index, current in enumerate(slots):
+                mac_now = str((current or {}).get("mac") or "")
+                if not mac_now or mac_now in incoming_macs or mac_now in seen:
+                    continue
+                reusable.append((0 if current.get("absent") else 1, index))
+            if reusable:
+                reusable.sort()
+                placed = reusable[0][1]
+                by_mac.pop(str(slots[placed].get("mac") or ""), None)
+        if placed is None:
             if len(slots) >= _MAX_REMOTES:
                 continue
             slots.append(None)
@@ -441,6 +454,9 @@ class OrbitMaster:
         self._snmp = None
         self._lock = asyncio.Lock()
         self._host_ips: dict[str, tuple[float, str]] = {}
+        self._resolving: set[str] = set()
+        self.replaced: list[tuple[int, list]] = []
+        self.quieted: list[tuple[int, list]] = []
 
     @property
     def host(self) -> str:
@@ -464,12 +480,23 @@ class OrbitMaster:
         now = time.monotonic()
         if cached is not None and now - cached[0] < 300:
             return cached[1]
-        try:
-            found = socket.gethostbyname(host)
-        except OSError:
-            found = ""
-        self._host_ips[host] = (now, found)
-        return found
+        self._resolve_later(host)
+        return cached[1] if cached else ""
+
+    def _resolve_later(self, host: str) -> None:
+        if host in self._resolving:
+            return
+        self._resolving.add(host)
+
+        def run() -> None:
+            try:
+                found = socket.gethostbyname(host)
+            except OSError:
+                found = ""
+            self._host_ips[host] = (time.monotonic(), found)
+            self._resolving.discard(host)
+
+        threading.Thread(target=run, name="trapsnmp-dns", daemon=True).start()
 
     def _matches_host(self, host: str, source: str) -> bool:
         if not host or not source:
@@ -522,6 +549,8 @@ class OrbitMaster:
                 changed.append((slot + 1, existing))
                 continue
             hole = next((slot for slot, item in enumerate(current) if not item or not item.get("mac")), None)
+            if hole is None:
+                hole = next((slot for slot, item in enumerate(current) if item and item.get("absent")), None)
             if hole is None:
                 if len(current) >= _MAX_REMOTES:
                     continue
@@ -606,7 +635,13 @@ class OrbitMaster:
             raise ValueError("SNMP port must be from 1 to 65535.")
         if not 5 <= int(interval) <= 300:
             raise ValueError("Poll interval must be from 5 to 300 seconds.")
+        previous = list(self.hosts)
         self.hosts = hosts
+        for index, (before, after) in enumerate(zip(previous, hosts)):
+            if before != after:
+                self.replaced.append((index, list(self.stations[index])))
+                self.stations[index] = []
+                self.stale[index] = False
         self.community = community
         self.port = int(port)
         self.interval = int(interval)
@@ -626,7 +661,11 @@ class OrbitMaster:
         index = int(index)
         if enabled and not self.hosts[index]:
             raise ValueError("Enter an address before activating this station.")
+        turning_off = self.active[index] and not enabled
         self.active[index] = bool(enabled)
+        if turning_off:
+            self.quieted.append((index, list(self.stations[index])))
+            self.stale[index] = True
         self._save()
         self._ensure_loop()
 

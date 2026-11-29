@@ -22,7 +22,7 @@ def _root() -> str:
 
 
 def _log_path() -> str:
-    return os.path.join(_root(), "data", "trapsnmp.log")
+    return os.path.join(_root(), "data", "trapsnmp-start.log")
 
 
 def _note(text: str) -> None:
@@ -85,13 +85,14 @@ def _launch() -> subprocess.Popen:
         flags = subprocess.CREATE_NO_WINDOW
     _rotate_log()
     _note(f"service starting {python} -m trapsnmp")
+    start_log = open(_log_path(), "a", encoding="utf-8")
     return subprocess.Popen(
         [python, "-m", "trapsnmp"],
         cwd=folder,
         env=env,
         stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stdout=start_log,
+        stderr=start_log,
         creationflags=flags,
     )
 

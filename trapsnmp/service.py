@@ -205,7 +205,7 @@ class Service:
                 f"{len(kept.get('rejected') or [])} rejected"
             )
         if any(self.radios.stations) and self.opc.ready:
-            await self.opc.write_stations(self.radios.stations)
+            await self.opc.write_stations(self.radios.stations, uncertain=True)
         if ini_path().exists():
             self._trace(f"Loaded settings from {ini_path()}")
         if self.agent.listening:
@@ -216,6 +216,18 @@ class Service:
             self._trace(f"SNMP agent failed: {self.agent.error}")
         self.radios._ensure_loop()
         self._cert_task = spawn(self._watch_certificate(), name="certificate-watch")
+
+    async def release_radio_tags(self) -> None:
+        replaced = list(self.radios.replaced)
+        quieted = list(self.radios.quieted)
+        self.radios.replaced = []
+        self.radios.quieted = []
+        if not self.opc.ready:
+            return
+        for index, rows in replaced:
+            await self.opc.mark_master(index + 1, rows, "bad")
+        for index, rows in quieted:
+            await self.opc.mark_master(index + 1, rows, "uncertain")
 
     async def _watch_certificate(self) -> None:
         """Once a day, warn when the OPC UA certificate is close to expiring."""
@@ -267,10 +279,11 @@ class Service:
             "spread": _SINE_SPREAD,
         }
 
-    def set_sine(self, enabled: bool) -> dict:
+    async def set_sine(self, enabled: bool) -> dict:
         enabled = bool(enabled)
         if enabled:
             self._sine_on = True
+            self._sine_touched = False
             if self._sine_t0 == 0.0:
                 self._sine_t0 = time.monotonic()
             if self._sine_task is None or self._sine_task.done():
@@ -280,6 +293,15 @@ class Service:
             if self._sine_task is not None:
                 self._sine_task.cancel()
                 self._sine_task = None
+            if getattr(self, "_sine_touched", False):
+                previous = [list(group) for group in self.radios.stations]
+                self.radios.stations = [[], [], []]
+                self.radios.stale = [False, False, False]
+                self._sine_touched = False
+                self.persist()
+                if self.opc.ready:
+                    for master, rows in enumerate(previous, start=1):
+                        await self.opc.mark_master(master, rows, "bad")
         self.persist()
         return self.sine_view()
 
@@ -391,6 +413,7 @@ class Service:
                 self._trace(f"RSSI sine trap failed for {row['name']}: {exc}")
                 break
         self.radios.stations = stations
+        self._sine_touched = True
         self.radios.error = None
         self.radios.updated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         if self.opc.ready:

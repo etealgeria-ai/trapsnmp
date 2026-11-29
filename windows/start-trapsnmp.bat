@@ -4,7 +4,7 @@ cd /d "%~dp0.."
 if not exist "data" mkdir "data"
 set "TRAPSNMP_DATA=%CD%\data"
 set "PYTHONUNBUFFERED=1"
-set "LOG=%TRAPSNMP_DATA%\trapsnmp.log"
+set "LOG=%TRAPSNMP_DATA%\trapsnmp-start.log"
 
 set "PYEXE="
 if exist "%~dp0python.path" set /p PYEXE=<"%~dp0python.path"

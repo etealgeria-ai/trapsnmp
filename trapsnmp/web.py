@@ -469,6 +469,7 @@ async def handle_radios(request: web.Request) -> web.Response:
     try:
         if action == "station":
             service.radios.set_active(int(body.get("index")), bool(body.get("active")))
+            await service.release_radio_tags()
         elif action in ("save", "poll"):
             raw_active = body.get("active")
             active = raw_active if isinstance(raw_active, list) else None
@@ -483,6 +484,7 @@ async def handle_radios(request: web.Request) -> web.Response:
                 active=active,
             )
             service._allow_master_traps()
+            await service.release_radio_tags()
         if action == "poll":
             await service.radios.poll()
     except (TypeError, ValueError) as exc:
@@ -552,7 +554,7 @@ async def handle_sine(request: web.Request) -> web.Response:
         return _json_error("Expected JSON.")
     if not isinstance(body, dict):
         return _json_error("Expected a JSON object.")
-    return web.json_response({"ok": True, "sine": service.set_sine(bool(body.get("enabled")))})
+    return web.json_response({"ok": True, "sine": await service.set_sine(bool(body.get("enabled")))})
 
 
 async def handle_upstream(request: web.Request) -> web.Response:
