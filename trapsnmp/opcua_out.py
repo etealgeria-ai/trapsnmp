@@ -69,7 +69,7 @@ def _node_path(key: str) -> str:
         return f"/Objects/trapsnmp/Recent/Slot{slot}/{name}"
     if key.startswith("Master") and key.split(".", 1)[0] in ("Master1", "Master2", "Master3") and ".Remote" in key:
         master, remote, name = key.split(".", 2)
-        return f"/Objects/trapsnmp/Radios/{master}/{remote}/{name}"
+        return f"/Objects/trapsnmp/Radios/{master}/Remotes/{remote}/{name}"
     if key.startswith("Remote") and key[6:7].isdigit() and "." in key:
         folder, name = key.split(".", 1)
         return f"/Objects/trapsnmp/Radios/{folder}/{name}"
@@ -234,8 +234,9 @@ class OpcuaBridge:
                     await add_table(parent, f"Master{master}.Ln{number}", f"Ln{number}", STATUS_COLUMNS)
                 for number in range(1, ENDPOINT_SLOTS + 1):
                     await add_table(parent, f"Master{master}.Endpoint{number}", f"Endpoint{number}", ENDPOINT_COLUMNS)
+                remotes = await parent.add_object(ua.NodeId(f"Master{master}.Remotes", idx), "Remotes")
                 for number in range(1, REMOTE_TAG_COUNT + 1):
-                    folder = await parent.add_object(
+                    folder = await remotes.add_object(
                         ua.NodeId(f"Master{master}.Remote{number}", idx),
                         f"Remote{number}",
                     )
@@ -472,12 +473,14 @@ class OpcuaBridge:
         elif folder in ("Master1", "Master2", "Master3"):
             folders = (
                 [f"Ln{number}" for number in range(1, LN_SLOTS + 1)]
-                + [f"Endpoint{number}" for number in range(1, ENDPOINT_SLOTS + 1)]
-                + [f"Remote{number}" for number in range(1, REMOTE_TAG_COUNT + 1)]
+                + ["Endpoints", "Remotes"]
             )
             keys = []
         elif folder in ("Master1.Endpoints", "Master2.Endpoints", "Master3.Endpoints"):
             folders = [f"Endpoint{number}" for number in range(1, ENDPOINT_SLOTS + 1)]
+            keys = []
+        elif folder in ("Master1.Remotes", "Master2.Remotes", "Master3.Remotes"):
+            folders = [f"Remote{number}" for number in range(1, REMOTE_TAG_COUNT + 1)]
             keys = []
         elif self._master_child(folder):
             keys = [key for key in self.nodes if key.startswith(folder + ".")]

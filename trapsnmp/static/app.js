@@ -778,8 +778,11 @@ function opcTree() {
               parts.push(button(`${name}.Endpoint${index}`, `Endpoint${index}`, "remote", false));
             }
           }
-          for (let index = 1; index <= 255; index += 1) {
-            parts.push(button(`${name}.Remote${index}`, `Remote${index}`, "remote", false));
+          parts.push(button(`${name}.Remotes`, "Remotes", "master", true));
+          if (open[`${name}.Remotes`]) {
+            for (let index = 1; index <= 255; index += 1) {
+              parts.push(button(`${name}.Remote${index}`, `Remote${index}`, "remote", false));
+            }
           }
         }
       }
@@ -840,12 +843,15 @@ if (!window.__trapsnmpOpcTree) {
     const visible = {
       trapsnmp: !!document.querySelector('#opc-tree [data-opc="Latest"]'),
       Radios: !!document.querySelector('#opc-tree [data-opc="Master1"]'),
-      Master1: !!document.querySelector('#opc-tree [data-opc="Master1.Remote1"]'),
-      Master2: !!document.querySelector('#opc-tree [data-opc="Master2.Remote1"]'),
-      Master3: !!document.querySelector('#opc-tree [data-opc="Master3.Remote1"]'),
+      Master1: !!document.querySelector('#opc-tree [data-opc="Master1.Remotes"]'),
+      Master2: !!document.querySelector('#opc-tree [data-opc="Master2.Remotes"]'),
+      Master3: !!document.querySelector('#opc-tree [data-opc="Master3.Remotes"]'),
       "Master1.Endpoints": !!document.querySelector('#opc-tree [data-opc="Master1.Endpoint1"]'),
       "Master2.Endpoints": !!document.querySelector('#opc-tree [data-opc="Master2.Endpoint1"]'),
       "Master3.Endpoints": !!document.querySelector('#opc-tree [data-opc="Master3.Endpoint1"]'),
+      "Master1.Remotes": !!document.querySelector('#opc-tree [data-opc="Master1.Remote1"]'),
+      "Master2.Remotes": !!document.querySelector('#opc-tree [data-opc="Master2.Remote1"]'),
+      "Master3.Remotes": !!document.querySelector('#opc-tree [data-opc="Master3.Remote1"]'),
     };
     if (Object.prototype.hasOwnProperty.call(visible, folder)) open[folder] = !visible[folder];
     state.opcFolder = folder;
