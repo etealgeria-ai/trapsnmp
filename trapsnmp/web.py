@@ -434,6 +434,8 @@ async def handle_agent(request: web.Request) -> web.Response:
     try:
         if action == "settings":
             service.agent.configure(body)
+        elif action == "active":
+            await service.agent.set_active(bool(body.get("active")))
         elif action == "community":
             service.agent.add_community(str(body.get("name") or ""), str(body.get("rights") or ""))
         elif action == "host":

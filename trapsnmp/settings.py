@@ -190,6 +190,7 @@ def save(service) -> None:
     agent = service.agent
     parser["agent"] = {
         "enabled": "true" if agent.enabled else "false",
+        "active": "true" if agent.active else "false",
         "accept_all": "true" if agent.accept_all else "false",
         "comparison": agent.comparison,
         "threshold": str(agent.threshold),
@@ -305,6 +306,7 @@ def _apply(service, parser: configparser.ConfigParser) -> None:
         item = parser["agent"]
         agent = service.agent
         agent.enabled = _bool(item.get("enabled"), True)
+        agent.active = _bool(item.get("active"), True)
         agent.accept_all = _bool(item.get("accept_all"), True)
         agent._store["enabled"] = agent.enabled
         comparison = item.get("comparison", agent.comparison)

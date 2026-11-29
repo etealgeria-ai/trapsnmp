@@ -292,7 +292,10 @@
           <p class="index">01</p>
           <h2>Agent</h2>
         </div>
-        <p class="hint">After a trap is written to OPC UA, the same values sit on these SNMP objects. Get and Get-Next work on V1 and V2c. System objects are read only.</p>
+        <p class="hint">After a trap is written to OPC UA, the same values sit on these SNMP objects. Get and Get-Next work on V1 and V2c. System objects are read only. Disable stops the local listener.</p>
+        <div class="actions">
+          <button type="button" class="primary" id="agent-toggle">Disable agent</button>
+        </div>
         <dl class="facts">
           <div>
             <dt>Listener</dt>
@@ -665,6 +668,6 @@
         <p class="hint">Chrome says Not secure because Windows does not trust this console. The https download is blocked while the warning is still there. Open <a href="http://127.0.0.1:8888/trust-windows.bat">http://127.0.0.1:8888/trust-windows.bat</a>, right-click the file, choose Run as administrator, then quit Chrome completely.</p>
       </form>
     </div>
-    <script src="/static/app.js?v=12"></script>
+    <script src="/static/app.js?v=13"></script>
   </body>
 </html>

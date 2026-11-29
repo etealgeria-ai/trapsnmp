@@ -179,7 +179,10 @@ class Service:
             return
         self._started = True
         await self.snmp.start()
-        await self.agent.start()
+        if self.agent.active:
+            await self.agent.start()
+        else:
+            self._trace("SNMP agent is disabled")
         await self.opc.start()
         await self.opc.set_listener(self.snmp.listening, self.snmp.port or 0)
         if self.snmp.listening:

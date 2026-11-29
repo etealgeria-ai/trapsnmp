@@ -1080,7 +1080,15 @@ document.getElementById("tag-filter")?.addEventListener("submit", async (event) 
 function renderAgent(agent) {
   if (!agent) return;
   const port = document.getElementById("agent-port");
-  if (port) port.textContent = agent.listening ? `UDP ${agent.port}` : (agent.error || "Down");
+  if (port) {
+    port.textContent = agent.listening
+      ? `UDP ${agent.port}`
+      : agent.active === false
+        ? "Disabled"
+        : (agent.error || "Down");
+  }
+  const toggle = document.getElementById("agent-toggle");
+  if (toggle) toggle.textContent = agent.active === false ? "Enable agent" : "Disable agent";
   const oid = document.getElementById("agent-oid");
   if (oid) oid.textContent = agent.objectId || "—";
   const notify = document.getElementById("agent-notify");
@@ -1131,6 +1139,17 @@ function renderAgent(agent) {
       : '<p class="empty">No trap recipients.</p>';
   }
 }
+
+document.getElementById("agent-toggle")?.addEventListener("click", async () => {
+  const button = document.getElementById("agent-toggle");
+  const turningOn = button?.textContent === "Enable agent";
+  try {
+    await post("/api/agent", { action: "active", active: turningOn });
+    await tick();
+  } catch (err) {
+    setBench(err.message, true);
+  }
+});
 
 document.getElementById("agent-form")?.addEventListener("submit", async (event) => {
   event.preventDefault();

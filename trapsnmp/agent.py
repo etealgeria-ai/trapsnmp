@@ -144,6 +144,7 @@ class SnmpAgent:
         self.listening = False
         self.error: str | None = None
         self.enabled = True
+        self.active = True
         self.accept_all = True
         self.hosts: list[str] = []
         self.communities: list[dict] = [
@@ -202,6 +203,8 @@ class SnmpAgent:
         return _dotted(ENTERPRISE + (self.sub_id, 2, ITEM_GROUP, sub, 0))
 
     async def start(self, ports: tuple[int, ...] = (161, 1161)) -> None:
+        if self.listening:
+            return
         try:
             port = _pick_udp_port(ports)
         except OSError as exc:
@@ -234,6 +237,26 @@ class SnmpAgent:
             self.error = str(exc)
             self.listening = False
             log.exception("SNMP agent failed")
+
+    async def stop(self) -> None:
+        engine = self._engine
+        self._engine = None
+        self.listening = False
+        self.port = None
+        self.error = None
+        if engine is None:
+            return
+        try:
+            engine.transportDispatcher.closeDispatcher()
+        except Exception:
+            log.exception("could not close the SNMP agent")
+
+    async def set_active(self, enabled: bool) -> None:
+        self.active = bool(enabled)
+        if self.active:
+            await self.start()
+        else:
+            await self.stop()
 
     def _install_mib(self, snmp_engine) -> None:
         builder = snmp_engine.getMibBuilder()
@@ -302,7 +325,7 @@ class SnmpAgent:
         original = snmp_engine.msgAndPduDsp.receiveMessage
 
         def wrapped(engine_arg, transport_domain, transport_address, whole_msg):
-            if not self._allowed(transport_address):
+            if not self.active or not self._allowed(transport_address):
                 return None
             return original(engine_arg, transport_domain, transport_address, whole_msg)
 
@@ -451,7 +474,7 @@ class SnmpAgent:
 
     async def maybe_notify(self, record: dict) -> None:
         oid = str(record.get("trapOid") or "")
-        if self._own_trap(oid) or not self.enabled:
+        if not self.active or self._own_trap(oid) or not self.enabled:
             return
         if not self.destinations:
             return
@@ -552,6 +575,7 @@ class SnmpAgent:
             )
         return {
             "listening": self.listening,
+            "active": self.active,
             "port": self.port,
             "note": self.note,
             "error": self.error,
