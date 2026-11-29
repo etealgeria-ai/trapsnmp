@@ -17,6 +17,7 @@ from trapsnmp.radios import (
     ENDPOINT_COLUMNS,
     ENDPOINT_SLOTS,
     LN_SLOTS,
+    MASTER_COUNT,
     OPC_TAGS,
     STATUS_COLUMNS,
     column_values,
@@ -38,6 +39,7 @@ _TAG_INITIAL = {"bool": False, "string": "", "int": 0, "uint": 0}
 NS_URI = "urn:trapsnmp:snmp"
 SLOT_COUNT = 8
 REMOTE_TAG_COUNT = 255
+MASTERS = tuple(f"Master{number}" for number in range(1, MASTER_COUNT + 1))
 
 LATEST_FIELDS = (
     ("Source", ua.VariantType.String, ""),
@@ -67,7 +69,7 @@ def _node_path(key: str) -> str:
     if key.startswith("Recent.") and key.count(".") >= 2:
         _folder, slot, name = key.split(".", 2)
         return f"/Objects/trapsnmp/Recent/Slot{slot}/{name}"
-    if key.startswith("Master") and key.split(".", 1)[0] in ("Master1", "Master2", "Master3") and key.count(".") >= 2:
+    if key.startswith("Master") and key.split(".", 1)[0] in MASTERS and key.count(".") >= 2:
         master, child, name = key.split(".", 2)
         if child.startswith("Remote"):
             return f"/Objects/trapsnmp/Radios/{master}/Remotes/{child}/{name}"
@@ -234,7 +236,7 @@ class OpcuaBridge:
             await add_var(radios, "Radios.Count", "Count", 0, ua.VariantType.UInt32)
             await add_var(radios, "Radios.Master", "Master", "", ua.VariantType.String)
             await add_var(radios, "Radios.Error", "Error", "", ua.VariantType.String)
-            for master in range(1, 4):
+            for master in range(1, MASTER_COUNT + 1):
                 parent = await radios.add_object(ua.NodeId(f"Master{master}", idx), f"Master{master}")
                 ln = await parent.add_object(ua.NodeId(f"Master{master}.Ln", idx), "Ln")
                 for number in range(1, LN_SLOTS + 1):
@@ -449,7 +451,7 @@ class OpcuaBridge:
 
     def _master_child(self, folder: str) -> bool:
         master, _, child = folder.partition(".")
-        if master not in ("Master1", "Master2", "Master3") or not child or "." in child:
+        if master not in MASTERS or not child or "." in child:
             return False
         if child.startswith("Ln") and child[2:].isdigit():
             return 1 <= int(child[2:]) <= LN_SLOTS
@@ -475,18 +477,18 @@ class OpcuaBridge:
             folders = ["Latest", "Gateway", "Upstream", "Recent", "Radios", "Tags"]
             keys: list[str] = []
         elif folder == "Radios":
-            folders = ["Master1", "Master2", "Master3"]
+            folders = list(MASTERS)
             keys = [key for key in self.nodes if key.startswith("Radios.")]
-        elif folder in ("Master1", "Master2", "Master3"):
+        elif folder in MASTERS:
             folders = ["Ln", "Endpoints", "Remotes"]
             keys = []
-        elif folder in ("Master1.Ln", "Master2.Ln", "Master3.Ln"):
+        elif folder in tuple(f"{name}.Ln" for name in MASTERS):
             folders = [f"Ln{number}" for number in range(1, LN_SLOTS + 1)]
             keys = []
-        elif folder in ("Master1.Endpoints", "Master2.Endpoints", "Master3.Endpoints"):
+        elif folder in tuple(f"{name}.Endpoints" for name in MASTERS):
             folders = [f"Endpoint{number}" for number in range(1, ENDPOINT_SLOTS + 1)]
             keys = []
-        elif folder in ("Master1.Remotes", "Master2.Remotes", "Master3.Remotes"):
+        elif folder in tuple(f"{name}.Remotes" for name in MASTERS):
             folders = [f"Remote{number}" for number in range(1, REMOTE_TAG_COUNT + 1)]
             keys = []
         elif self._master_child(folder):
@@ -530,7 +532,7 @@ class OpcuaBridge:
                 }
             )
         if folder == "Radios":
-            for name in ("Master1", "Master2", "Master3"):
+            for name in MASTERS:
                 if query and query not in name.lower():
                     continue
                 items.append(
@@ -755,8 +757,8 @@ class OpcuaBridge:
     async def write_stations(self, stations: list[list[dict]], *, uncertain: bool = False) -> None:
         if not self.ready:
             return
-        groups = list(stations[:3])
-        while len(groups) < 3:
+        groups = list(stations[:MASTER_COUNT])
+        while len(groups) < MASTER_COUNT:
             groups.append([])
         total = sum(min(len(group), REMOTE_TAG_COUNT) for group in groups)
         try:
@@ -811,13 +813,13 @@ class OpcuaBridge:
                 fields.append(("DownRssi", int(down), "int"))
             for name, value, kind in fields:
                 written += await self._put_radio(key, f"Radios.{key}.{name}", name, value, kind)
-        stations = list(snap.get("stations") or [[], [], []])
-        while len(stations) < 3:
+        stations = list(snap.get("stations") or [[] for _ in range(MASTER_COUNT)])
+        while len(stations) < MASTER_COUNT:
             stations.append([])
         if not any(stations) and snap.get("remotes"):
             stations[0] = list(snap.get("remotes") or [])
-        stale = list(snap.get("stale") or [False, False, False])
-        for master, remotes in enumerate(stations[:3], start=1):
+        stale = list(snap.get("stale") or [False] * MASTER_COUNT)
+        for master, remotes in enumerate(stations[:MASTER_COUNT], start=1):
             offline = bool(stale[master - 1]) if master - 1 < len(stale) else False
             for number, remote in enumerate(remotes[:REMOTE_TAG_COUNT], start=1):
                 if not remote or not remote.get("mac"):
@@ -839,8 +841,8 @@ class OpcuaBridge:
                         written += 1
                     except Exception:
                         log.exception("remote tag write failed for Master%s.Remote%s.%s", master, number, name)
-            written += await self._write_mib(master, "Ln", LN_SLOTS, STATUS_COLUMNS, (snap.get("interfaces") or [[], [], []])[master - 1], offline)
-            written += await self._write_mib(master, "Endpoint", ENDPOINT_SLOTS, ENDPOINT_COLUMNS, (snap.get("endpoints") or [[], [], []])[master - 1], offline)
+            written += await self._write_mib(master, "Ln", LN_SLOTS, STATUS_COLUMNS, (list(snap.get("interfaces") or []) + [[] for _ in range(MASTER_COUNT)])[master - 1], offline)
+            written += await self._write_mib(master, "Endpoint", ENDPOINT_SLOTS, ENDPOINT_COLUMNS, (list(snap.get("endpoints") or []) + [[] for _ in range(MASTER_COUNT)])[master - 1], offline)
         for key in list(self._radio_keys):
             if key in current:
                 continue

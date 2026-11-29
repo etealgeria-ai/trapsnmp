@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from trapsnmp import __version__
 from trapsnmp.agent import SnmpAgent
 from trapsnmp.catalog import OID_RE, PRESETS, classify_trap, display_value, oid_name
-from trapsnmp.radios import CONN_REM_COLUMNS, ENTRY, LINK_STATUS, MODULATION, OrbitMaster, slot_fields
+from trapsnmp.radios import CONN_REM_COLUMNS, ENTRY, LINK_STATUS, MASTER_COUNT, MODULATION, OrbitMaster, slot_fields
 from trapsnmp.trap_tags import TrapTags
 from trapsnmp.opcua_out import NS_URI, REMOTE_TAG_COUNT, OpcuaBridge
 from trapsnmp.pki import RENEW_DAYS
@@ -268,9 +268,9 @@ class Service:
         index = self.opc.namespace_index or 0
         slots = []
         stations = list(snap.get("stations") or [[], [], []])
-        while len(stations) < 3:
+        while len(stations) < MASTER_COUNT:
             stations.append([])
-        for master, remotes in enumerate(stations[:3], start=1):
+        for master, remotes in enumerate(stations[:MASTER_COUNT], start=1):
             for slot in range(1, REMOTE_TAG_COUNT + 1):
                 row = remotes[slot - 1] if slot <= len(remotes) else None
                 if not row or not row.get("mac"):
@@ -386,10 +386,10 @@ class Service:
                 }
             )
         hosts = list(self.radios.hosts)
-        while len(hosts) < 3:
+        while len(hosts) < MASTER_COUNT:
             hosts.append("")
         stations: list[list[dict]] = []
-        for master in range(1, 4):
+        for master in range(1, MASTER_COUNT + 1):
             source = hosts[master - 1] or f"192.168.1.{master * 10}"
             group = []
             for row in rows:
@@ -430,7 +430,7 @@ class Service:
                 break
         overlay = []
         real = list(self.radios.stations)
-        while len(real) < 3:
+        while len(real) < MASTER_COUNT:
             real.append([])
         for master, group in enumerate(stations):
             shown = []
@@ -778,8 +778,7 @@ class Service:
             record["source"],
             [(item["oid"], item["value"]) for item in varbinds],
         ):
-            names = ("GE Master Station 1", "GE Master Station 2", "GE Master Station 3")
-            record["masterStation"] = names[master_number - 1]
+            record["masterStation"] = f"GE Master Station {master_number}"
             for slot, row in updates:
                 mac = row.get("mac") or ""
                 record["remoteMac"] = mac

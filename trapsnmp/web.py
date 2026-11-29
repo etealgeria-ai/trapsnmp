@@ -476,10 +476,12 @@ async def handle_radios(request: web.Request) -> web.Response:
         elif action in ("save", "poll"):
             raw_active = body.get("active")
             active = raw_active if isinstance(raw_active, list) else None
+            hosts = body.get("hosts")
+            if not isinstance(hosts, list):
+                hosts = [body.get(f"host{number}" if number > 1 else "host") or "" for number in range(1, 8)]
             service.radios.configure(
-                host=str(body.get("host") or ""),
-                host2=str(body.get("host2") or ""),
-                host3=str(body.get("host3") or ""),
+                host=str(hosts[0] if hosts else body.get("host") or ""),
+                hosts=[str(item or "") for item in hosts],
                 community=str(body.get("community") or "public"),
                 port=int(body.get("port") or 161),
                 interval=int(body.get("interval") or 15),

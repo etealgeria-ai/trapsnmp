@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 
 from trapsnmp.agent import COMPARISONS
-from trapsnmp.radios import ENDPOINT_SLOTS, _MAX_REMOTES
+from trapsnmp.radios import DEFAULT_HOSTS, ENDPOINT_SLOTS, MASTER_COUNT, _MAX_REMOTES
 from trapsnmp.snmp_in import _clean_user
 
 log = logging.getLogger("trapsnmp.settings")
@@ -185,15 +185,16 @@ def save(service) -> None:
     master = service.radios
     parser["master"] = {
         "host": master.hosts[0] if master.hosts else "",
-        "host2": master.hosts[1] if len(master.hosts) > 1 else "",
-        "host3": master.hosts[2] if len(master.hosts) > 2 else "",
+        **{f"host{number}": master.hosts[number - 1] if len(master.hosts) >= number else "" for number in range(2, MASTER_COUNT + 1)},
         "community": master.community,
         "port": str(master.port),
         "interval": str(master.interval),
         "enabled": "true" if master.enabled else "false",
-        "active": "true" if master.active[0] else "false",
-        "active2": "true" if len(master.active) > 1 and master.active[1] else "false",
-        "active3": "true" if len(master.active) > 2 and master.active[2] else "false",
+        "active": "true" if master.active and master.active[0] else "false",
+        **{
+            f"active{number}": "true" if len(master.active) >= number and master.active[number - 1] else "false"
+            for number in range(2, MASTER_COUNT + 1)
+        },
     }
     parser["tags"] = {
         "community": service.tags.community,
@@ -420,7 +421,7 @@ def _apply(service, parser: configparser.ConfigParser) -> None:
                 remote_index = int(section.rsplit(".", 1)[1])
             except ValueError:
                 continue
-            if master_index not in (1, 2, 3):
+            if master_index < 1 or master_index > MASTER_COUNT:
                 continue
             slots.append((master_index, remote_index, section))
             continue
@@ -429,7 +430,7 @@ def _apply(service, parser: configparser.ConfigParser) -> None:
                 legacy.append((int(section.split(".", 1)[1]), section))
             except ValueError:
                 continue
-    groups: list[list] = [[], [], []]
+    groups: list[list] = [[] for _ in range(MASTER_COUNT)]
     for master_index, remote_index, section in sorted(slots):
         row = _remote_row(parser[section])
         if not row or remote_index < 1 or remote_index > _MAX_REMOTES:
@@ -454,7 +455,7 @@ def _apply(service, parser: configparser.ConfigParser) -> None:
                     row["master"] = hosts[0]
                 row["source"] = hosts[0]
     service.radios.stations = loaded
-    ends: list[list] = [[], [], []]
+    ends: list[list] = [[] for _ in range(MASTER_COUNT)]
     for section in parser.sections():
         if not (section.startswith("master") and ".endpoint." in section):
             continue
@@ -463,7 +464,7 @@ def _apply(service, parser: configparser.ConfigParser) -> None:
             endpoint_index = int(section.rsplit(".", 1)[1])
         except ValueError:
             continue
-        if master_index not in (1, 2, 3) or endpoint_index < 1 or endpoint_index > ENDPOINT_SLOTS:
+        if master_index < 1 or master_index > MASTER_COUNT or endpoint_index < 1 or endpoint_index > ENDPOINT_SLOTS:
             continue
         row = _remote_row_fields(parser[section], _ENDPOINT_FIELDS)
         if not row or not row.get("mac"):
@@ -505,16 +506,12 @@ def _remote_row_fields(item, fields) -> dict:
 
 
 def _apply_master(master, item) -> None:
-    hosts = list(master.hosts)
-    while len(hosts) < 3:
-        hosts.append("")
-    if str(item.get("host") or "").strip():
-        hosts[0] = str(item.get("host")).strip()
-    if "host2" in item:
-        hosts[1] = str(item.get("host2") or "").strip()
-    if "host3" in item:
-        hosts[2] = str(item.get("host3") or "").strip()
-    master.hosts = hosts[:3]
+    hosts = list(DEFAULT_HOSTS)
+    for number in range(1, MASTER_COUNT + 1):
+        key = "host" if number == 1 else f"host{number}"
+        if key in item:
+            hosts[number - 1] = str(item.get(key) or "").strip()
+    master.hosts = hosts
     community = str(item.get("community") or "").strip()
     if community:
         master.community = community
@@ -524,16 +521,12 @@ def _apply_master(master, item) -> None:
         master.port = port
     if 5 <= interval <= 300:
         master.interval = interval
-    if any(key in item for key in ("active", "active2", "active3")):
-        flags = list(master.active)
-        while len(flags) < 3:
-            flags.append(False)
-        if "active" in item:
-            flags[0] = _bool(str(item.get("active")))
-        if "active2" in item:
-            flags[1] = _bool(str(item.get("active2")))
-        if "active3" in item:
-            flags[2] = _bool(str(item.get("active3")))
-        master.active = flags[:3]
+    active_keys = ["active"] + [f"active{number}" for number in range(2, MASTER_COUNT + 1)]
+    if any(key in item for key in active_keys):
+        flags = [False] * MASTER_COUNT
+        for number, key in enumerate(active_keys):
+            if key in item:
+                flags[number] = _bool(str(item.get(key)))
+        master.active = flags
     elif "enabled" in item:
         master.enabled = _bool(str(item.get("enabled")))

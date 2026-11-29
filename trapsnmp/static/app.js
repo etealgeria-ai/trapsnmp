@@ -1,3 +1,4 @@
+const MASTERS = ["Master1", "Master2", "Master3", "Master4", "Master5", "Master6", "Master7"];
 const state = { selected: null, sending: false, view: "monitor", opcFolder: "Latest", opcRadios: false, opcMaster: "", radioTab: "Master1" };
 
 function esc(value) {
@@ -740,7 +741,7 @@ const RADIO_COLUMNS = [
 ];
 
 function opcOpenSet() {
-  if (!state.opcOpen) state.opcOpen = { trapsnmp: true, Radios: true, Master1: false, Master2: false, Master3: false };
+  if (!state.opcOpen) state.opcOpen = { trapsnmp: true, Radios: true };
   return state.opcOpen;
 }
 
@@ -748,7 +749,7 @@ function opcTree() {
   const host = document.getElementById("opc-tree");
   if (!host) return;
   const open = opcOpenSet();
-  const sig = ["trapsnmp", "Radios", "Master1", "Master2", "Master3"].map((name) => (open[name] ? "1" : "0")).join("") + "|" + state.opcFolder;
+  const sig = ["trapsnmp", "Radios", ...MASTERS].map((name) => (open[name] ? "1" : "0")).join("") + "|" + state.opcFolder;
   if (host.dataset.sig === sig) return;
   host.dataset.sig = sig;
   const current = state.opcFolder;
@@ -766,7 +767,7 @@ function opcTree() {
       button("Radios", "Radios", "child", true),
     );
     if (open.Radios) {
-      for (const name of ["Master1", "Master2", "Master3"]) {
+      for (const name of MASTERS) {
         parts.push(button(name, name, "master", true));
         if (open[name]) {
           parts.push(button(`${name}.Ln`, "Ln", "group", true));
@@ -846,19 +847,13 @@ if (!window.__trapsnmpOpcTree) {
     const visible = {
       trapsnmp: !!document.querySelector('#opc-tree [data-opc="Latest"]'),
       Radios: !!document.querySelector('#opc-tree [data-opc="Master1"]'),
-      Master1: !!document.querySelector('#opc-tree [data-opc="Master1.Remotes"]'),
-      Master2: !!document.querySelector('#opc-tree [data-opc="Master2.Remotes"]'),
-      Master3: !!document.querySelector('#opc-tree [data-opc="Master3.Remotes"]'),
-      "Master1.Ln": !!document.querySelector('#opc-tree [data-opc="Master1.Ln1"]'),
-      "Master2.Ln": !!document.querySelector('#opc-tree [data-opc="Master2.Ln1"]'),
-      "Master3.Ln": !!document.querySelector('#opc-tree [data-opc="Master3.Ln1"]'),
-      "Master1.Endpoints": !!document.querySelector('#opc-tree [data-opc="Master1.Endpoint1"]'),
-      "Master2.Endpoints": !!document.querySelector('#opc-tree [data-opc="Master2.Endpoint1"]'),
-      "Master3.Endpoints": !!document.querySelector('#opc-tree [data-opc="Master3.Endpoint1"]'),
-      "Master1.Remotes": !!document.querySelector('#opc-tree [data-opc="Master1.Remote1"]'),
-      "Master2.Remotes": !!document.querySelector('#opc-tree [data-opc="Master2.Remote1"]'),
-      "Master3.Remotes": !!document.querySelector('#opc-tree [data-opc="Master3.Remote1"]'),
     };
+    for (const name of MASTERS) {
+      visible[name] = !!document.querySelector(`#opc-tree [data-opc="${name}.Remotes"]`);
+      visible[`${name}.Ln`] = !!document.querySelector(`#opc-tree [data-opc="${name}.Ln1"]`);
+      visible[`${name}.Endpoints`] = !!document.querySelector(`#opc-tree [data-opc="${name}.Endpoint1"]`);
+      visible[`${name}.Remotes`] = !!document.querySelector(`#opc-tree [data-opc="${name}.Remote1"]`);
+    }
     if (Object.prototype.hasOwnProperty.call(visible, folder)) open[folder] = !visible[folder];
     state.opcFolder = folder;
     const host = document.getElementById("opc-tree");
@@ -878,11 +873,11 @@ function renderRadios(radios) {
   if (status) {
     const when = radios.updatedAt ? `Last poll ${radios.updatedAt}` : "Not polled yet";
     const counts = radios.masterCounts || [];
-    const summary = ["Master1", "Master2", "Master3"]
+    const summary = MASTERS
       .map((name, index) => `${name} ${counts[index] || 0}`)
       .join(" · ");
     const ips = radios.hosts || [];
-    const tabIndex = tab === "Master2" ? 1 : tab === "Master3" ? 2 : 0;
+    const tabIndex = Math.max(0, MASTERS.indexOf(tab));
     const source = ips[tabIndex] || "not set";
     const loopback = /^(127\.0\.0\.1|localhost|::1)$/i.test(source);
     const active = (radios.active || [])[tabIndex];
@@ -927,15 +922,16 @@ function renderRadios(radios) {
   const form = document.getElementById("radio-form");
   if (form && !(document.activeElement && form.contains(document.activeElement))) {
     const hosts = radios.hosts || [];
-    form.elements.host.value = hosts[0] || radios.host || "";
-    form.elements.host2.value = hosts[1] || "";
-    form.elements.host3.value = hosts[2] || "";
+    MASTERS.forEach((name, index) => {
+      const field = form.elements[index === 0 ? "host" : `host${index + 1}`];
+      if (field) field.value = hosts[index] || "";
+    });
     form.elements.community.value = radios.community || "public";
     form.elements.port.value = radios.port || 161;
     form.elements.interval.value = radios.interval || 15;
   }
-  const active = radios.active || [false, false, false];
-  for (let index = 0; index < 3; index += 1) {
+  const active = radios.active || [];
+  MASTERS.forEach((_name, index) => {
     const button = document.querySelector(`[data-master-toggle="${index}"]`);
     const note = document.getElementById(`master-state-${index + 1}`);
     const on = !!active[index];
@@ -945,7 +941,7 @@ function renderRadios(radios) {
       button.classList.toggle("primary", !on);
     }
     if (note) note.textContent = on ? "Active" : "Stopped";
-  }
+  });
 }
 
 document.getElementById("radio-tabs")?.addEventListener("click", (event) => {
@@ -980,18 +976,18 @@ document.getElementById("radio-form")?.addEventListener("submit", async (event) 
   const form = event.currentTarget;
   const intent = event.submitter?.value || "poll";
   try {
+    const hosts = MASTERS.map((_name, index) => form.elements[index === 0 ? "host" : `host${index + 1}`].value);
     const response = await fetch("/api/radios", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         action: intent,
-        host: form.elements.host.value,
-        host2: form.elements.host2.value,
-        host3: form.elements.host3.value,
+        host: hosts[0],
+        hosts,
         community: form.elements.community.value,
         port: Number(form.elements.port.value),
         interval: Number(form.elements.interval.value),
-        active: [0, 1, 2].map((index) => document.querySelector(`[data-master-toggle="${index}"]`)?.dataset.on === "1"),
+        active: MASTERS.map((_name, index) => document.querySelector(`[data-master-toggle="${index}"]`)?.dataset.on === "1"),
       }),
     });
     const body = await response.json().catch(() => ({}));

@@ -49,6 +49,8 @@ def _master_address(value: str, *, required: bool) -> str:
         raise ValueError("Each master address must be a hostname or IPv4 address.")
     return text
 _MAX_REMOTES = 255
+MASTER_COUNT = 7
+DEFAULT_HOSTS = [f"192.168.1.{10 * number}" for number in range(1, MASTER_COUNT + 1)]
 
 # Names and numbers are from MDS-IF-LN-MIB (May 16, 2018).
 LINK_STATUS = {
@@ -730,17 +732,17 @@ def assign_slots(previous: list[dict], incoming: list[dict], limit: int = _MAX_R
 
 class OrbitMaster:
     def __init__(self, on_update) -> None:
-        self.hosts = ["192.168.1.10", "192.168.1.20", "192.168.1.30"]
+        self.hosts = list(DEFAULT_HOSTS)
         self.community = "public"
         self.port = 161
         self.interval = 15
-        self.active = [False, False, False]
-        self.stations: list[list[dict]] = [[], [], []]
-        self.interfaces: list[list[dict]] = [[], [], []]
-        self.endpoints: list[list[dict]] = [[], [], []]
-        self.stale = [False, False, False]
-        self.full = [False, False, False]
-        self._full_logged = [False, False, False]
+        self.active = [False] * MASTER_COUNT
+        self.stations: list[list[dict]] = [[] for _ in range(MASTER_COUNT)]
+        self.interfaces: list[list[dict]] = [[] for _ in range(MASTER_COUNT)]
+        self.endpoints: list[list[dict]] = [[] for _ in range(MASTER_COUNT)]
+        self.stale = [False] * MASTER_COUNT
+        self.full = [False] * MASTER_COUNT
+        self._full_logged = [False] * MASTER_COUNT
         self.error: str | None = None
         self.updated_at = ""
         self.polling = False
@@ -805,7 +807,7 @@ class OrbitMaster:
 
     def station_name(self, source: str) -> str:
         source = (source or "").strip()
-        labels = ("GE Master Station 1", "GE Master Station 2", "GE Master Station 3")
+        labels = tuple(f"GE Master Station {number}" for number in range(1, MASTER_COUNT + 1))
         for label, host in zip(labels, self.hosts):
             if self._matches_host(host, source):
                 return label
@@ -917,7 +919,7 @@ class OrbitMaster:
 
     @enabled.setter
     def enabled(self, value: bool) -> None:
-        self.active = [bool(value), bool(value), bool(value)]
+        self.active = [bool(value)] * MASTER_COUNT
 
     @property
     def remotes(self) -> list[dict]:
@@ -958,20 +960,23 @@ class OrbitMaster:
         self,
         *,
         host: str,
-        host2: str = "",
-        host3: str = "",
+        hosts: list[str] | None = None,
         community: str,
         port: int,
         interval: int,
         enabled: bool,
         active: list[bool] | None = None,
     ) -> None:
-        hosts = [
-            _master_address(host, required=True),
-            _master_address(host2, required=False),
-            _master_address(host3, required=False),
+        chosen = list(hosts) if hosts is not None else [host]
+        if chosen:
+            chosen[0] = host or chosen[0]
+        while len(chosen) < MASTER_COUNT:
+            chosen.append("")
+        chosen = chosen[:MASTER_COUNT]
+        parsed = [
+            _master_address(item, required=index == 0) for index, item in enumerate(chosen)
         ]
-        filled = [item for item in hosts if item]
+        filled = [item for item in parsed if item]
         if len(filled) != len(set(filled)):
             raise ValueError("GE Master Station addresses must be different.")
         community = community.strip()
@@ -982,8 +987,10 @@ class OrbitMaster:
         if not 5 <= int(interval) <= 300:
             raise ValueError("Poll interval must be from 5 to 300 seconds.")
         previous = list(self.hosts)
-        self.hosts = hosts
-        for index, (before, after) in enumerate(zip(previous, hosts)):
+        self.hosts = parsed
+        while len(previous) < MASTER_COUNT:
+            previous.append("")
+        for index, (before, after) in enumerate(zip(previous, parsed)):
             if before != after:
                 self.replaced.append((index, list(self.stations[index])))
                 self.stations[index] = []
@@ -994,16 +1001,16 @@ class OrbitMaster:
         if active is None:
             self.enabled = bool(enabled)
         else:
-            flags = [bool(item) for item in list(active)[:3]]
-            while len(flags) < 3:
+            flags = [bool(item) for item in list(active)[:MASTER_COUNT]]
+            while len(flags) < MASTER_COUNT:
                 flags.append(False)
             self.active = flags
         self._save()
         self._ensure_loop()
 
     def set_active(self, index: int, enabled: bool) -> None:
-        if not 0 <= int(index) <= 2:
-            raise ValueError("Choose GE Master Station 1, 2, or 3.")
+        if not 0 <= int(index) < MASTER_COUNT:
+            raise ValueError("Choose a GE Master Station from 1 to 7.")
         index = int(index)
         if enabled and not self.hosts[index]:
             raise ValueError("Enter an address before activating this station.")
@@ -1050,9 +1057,9 @@ class OrbitMaster:
         async with self._lock:
             self.polling = True
             try:
-                stations: list[list[dict]] = [[], [], []]
-                interfaces: list[list[dict]] = [[], [], []]
-                endpoints: list[list[dict]] = [[], [], []]
+                stations: list[list[dict]] = [[] for _ in range(MASTER_COUNT)]
+                interfaces: list[list[dict]] = [[] for _ in range(MASTER_COUNT)]
+                endpoints: list[list[dict]] = [[] for _ in range(MASTER_COUNT)]
                 errors: list[str] = []
                 for index, host in enumerate(self.hosts):
                     if not host or not self.active[index]:

@@ -175,7 +175,7 @@
         <p class="hint">Simulated from MDS-IF-LN-MIB. The trap OID is the status object that changed, and the varbinds are the columns from that file.</p>
         <div class="presets" id="ge-presets"><!--GE-PRESETS--></div>
         <h3 class="subhead">RSSI sine</h3>
-        <p class="hint">One timer steps Remote1 through Remote255 on Master1, Master2, and Master3 every 10 seconds. Each master is simulated from its own station address. RSSI is the shared sine, −75 ± 15 dBm, plus a random ±8 dBm.</p>
+        <p class="hint">One timer steps Remote1 through Remote255 on Master1 through Master7 every 10 seconds. Each master is simulated from its own station address. RSSI is the shared sine, −75 ± 15 dBm, plus a random ±8 dBm.</p>
         <div class="actions">
           <button type="button" class="primary" id="sine-toggle">Start RSSI sine</button>
         </div>
@@ -424,9 +424,9 @@
       <section class="panel">
         <div class="panel-head">
           <p class="index">01</p>
-          <h2>GE Master Station</h2>
+          <h2>GE Master Stations</h2>
         </div>
-        <p class="hint">GE Master Station 1, 2, and 3 are separate trap sources. Activate and Deactivate are saved and restored after a restart. A stopped station is not polled, and its traps do not update that master.</p>
+        <p class="hint">GE Master Station 1 through 7 are separate trap sources. Addresses default to 192.168.1.10, .20, .30, .40, .50, .60, and .70. Activate and Deactivate are saved and restored after a restart. A stopped station is not polled, and its traps do not update that master.</p>
         <form id="radio-form">
           <div class="split">
             <label class="field">
@@ -458,6 +458,46 @@
             </div>
           </div>
           <p class="note" id="master-state-3">Stopped</p>
+          <div class="split">
+            <label class="field">
+              <span>GE Master Station 4</span>
+              <input name="host4" spellcheck="false" value="192.168.1.40" />
+            </label>
+            <div class="actions">
+              <button type="button" class="ghost" data-master-toggle="3" data-on="0">Activate</button>
+            </div>
+          </div>
+          <p class="note" id="master-state-4">Stopped</p>
+          <div class="split">
+            <label class="field">
+              <span>GE Master Station 5</span>
+              <input name="host5" spellcheck="false" value="192.168.1.50" />
+            </label>
+            <div class="actions">
+              <button type="button" class="ghost" data-master-toggle="4" data-on="0">Activate</button>
+            </div>
+          </div>
+          <p class="note" id="master-state-5">Stopped</p>
+          <div class="split">
+            <label class="field">
+              <span>GE Master Station 6</span>
+              <input name="host6" spellcheck="false" value="192.168.1.60" />
+            </label>
+            <div class="actions">
+              <button type="button" class="ghost" data-master-toggle="5" data-on="0">Activate</button>
+            </div>
+          </div>
+          <p class="note" id="master-state-6">Stopped</p>
+          <div class="split">
+            <label class="field">
+              <span>GE Master Station 7</span>
+              <input name="host7" spellcheck="false" value="192.168.1.70" />
+            </label>
+            <div class="actions">
+              <button type="button" class="ghost" data-master-toggle="6" data-on="0">Activate</button>
+            </div>
+          </div>
+          <p class="note" id="master-state-7">Stopped</p>
           <label class="field">
             <span>Community</span>
             <input name="community" spellcheck="false" value="public" required />
@@ -498,11 +538,15 @@
           <p class="index">01</p>
           <h2>Remotes</h2>
         </div>
-        <p class="hint" id="radio-status">Master1 is filled by SNMP traps from GE Master Station 1. Master2 uses station 2. Master3 uses station 3. The trap source addresses are different.</p>
+        <p class="hint" id="radio-status">Each master is filled from its own GE Master Station address, 192.168.1.10 through 192.168.1.70. The trap source addresses are different.</p>
         <div class="actions" id="radio-tabs">
           <button type="button" class="nav-btn active" data-radio-tab="Master1">Master1</button>
           <button type="button" class="nav-btn" data-radio-tab="Master2">Master2</button>
           <button type="button" class="nav-btn" data-radio-tab="Master3">Master3</button>
+          <button type="button" class="nav-btn" data-radio-tab="Master4">Master4</button>
+          <button type="button" class="nav-btn" data-radio-tab="Master5">Master5</button>
+          <button type="button" class="nav-btn" data-radio-tab="Master6">Master6</button>
+          <button type="button" class="nav-btn" data-radio-tab="Master7">Master7</button>
         </div>
         <div class="table-wrap">
           <table>
@@ -668,6 +712,6 @@
         <p class="hint">Chrome says Not secure because Windows does not trust this console. The https download is blocked while the warning is still there. Open <a href="http://127.0.0.1:8888/trust-windows.bat">http://127.0.0.1:8888/trust-windows.bat</a>, right-click the file, choose Run as administrator, then quit Chrome completely.</p>
       </form>
     </div>
-    <script src="/static/app.js?v=19"></script>
+    <script src="/static/app.js?v=20"></script>
   </body>
 </html>
