@@ -112,7 +112,6 @@ _OPC_KIND = {
     "bool": "bool",
 }
 
-# Short names the console already shows, then one tag per MIB column.
 def radio_display_name(name: str) -> str:
     """Short OPC UA display name. The node path keeps the MIB name."""
     prefix = "mIfLnStatusConnRem"
@@ -122,9 +121,6 @@ def radio_display_name(name: str) -> str:
 
 
 OPC_TAGS = (
-    ("remote_mac", "string"),
-    ("remote_ip", "string"),
-    ("rssi", "int"),
     ("down", "int"),
     ("if_index", "uint"),
     ("master", "string"),
@@ -356,11 +352,7 @@ def _opc_value(value, kind: str):
 def remote_opc_values(row: dict | None) -> list[tuple[str, object, str]]:
     if row is None:
         return [(name, _blank_opc(kind), kind) for name, kind in OPC_TAGS]
-    ip = row.get("ip")
     source = {
-        "remote_mac": row.get("mac") or "",
-        "remote_ip": "" if ip in (None, "—") else ip,
-        "rssi": row.get("rssi"),
         "down": row.get("downRssi"),
         "if_index": row.get("ifIndex") or 0,
         "master": row.get("master") or "",

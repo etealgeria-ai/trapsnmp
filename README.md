@@ -40,7 +40,7 @@ The built-in SNMP agent answers Get, GetNext, GetBulk, and Set on UDP 1161 when 
 
 ## GE Orbit radios
 
-The Radios page polls a GE Orbit LN master (`mIfLnStatusConnRemTable`) and writes each connected radio into `Remote1` through `Remote255`. Every remote has the short tags (`remote_mac`, `remote_ip`, `rssi`, `down`, `if_index`) plus one tag per column of `mIfLnStatusConnRemEntry` in MDS-IF-LN-MIB. The master IP, community, port, and poll interval are set on the Config page.
+The Radios page polls a GE Orbit LN master (`mIfLnStatusConnRemTable`) and writes each connected radio into `Remote1` through `Remote255`. Every remote has `down`, `if_index`, `master`, `oid`, and one tag per column of `mIfLnStatusConnRemEntry` in MDS-IF-LN-MIB. The display name drops the `mIfLnStatusConnRem` prefix. The master IP, community, port, and poll interval are set on the Config page.
 
 The Send page can simulate those columns for Remote1 through Remote255 on one RSSI sine wave, with a random offset per remote. The wave period is 30 seconds and the step is 10 seconds. It stays stopped until you start it.
 
