@@ -205,7 +205,7 @@ function renderDiag(data) {
   ].filter(([n]) => n > 0);
   const rows = [
     check(snmp.listening, "SNMP socket", snmp.listening ? `UDP ${snmp.port}` : (snmp.error || "Not listening")),
-    check(snmp.port === 162 ? "pass" : "warn", "UDP port", snmp.port === 162 ? "162" : (snmp.note || `Using ${snmp.port || "—"}`)),
+    check(snmp.port === 161 ? "pass" : "warn", "UDP port", snmp.port === 161 ? "161" : (snmp.note || `Using ${snmp.port || "—"}`)),
     check((snmp.communities || []).length > 0, "Communities", (snmp.communities || []).join(", ") || "None"),
     check((snmp.users || []).length > 0, "SNMPv3", users || "No user"),
     check(losses.length ? "warn" : "pass", "Lost traps", losses.length ? losses.map(([n, why]) => `${n} ${why}`).join(" · ") : "None dropped or rejected"),
