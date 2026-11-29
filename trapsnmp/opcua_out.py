@@ -12,7 +12,9 @@ from datetime import datetime, timezone
 
 from asyncua import Client, Server, ua
 
+from trapsnmp.durable_queue import DurableQueue
 from trapsnmp.opc_users import USER_POLICY, PasswordUsers
+from trapsnmp.reliability import env_int
 from trapsnmp.pki import PROFILES, Pki
 from trapsnmp.radios import (
     ENDPOINT_COLUMNS,
@@ -158,7 +160,13 @@ class OpcuaBridge:
         self._forward_lock = asyncio.Lock()
         self._forward_pause_until = 0.0
         self._forward_pause_reason = ""
-        self._forward_queue: deque[str] = deque(load_upstream_queue(), maxlen=UPSTREAM_QUEUE_LIMIT)
+        self._durable = DurableQueue(
+            upstream_queue_path().with_name("upstream-queue.sqlite3"),
+            env_int("TRAPSNMP_QUEUE_CAPACITY", 100_000, 1, 10_000_000),
+        )
+        self._enqueue_lock = asyncio.Lock()
+        self._forward_task: asyncio.Task | None = None
+        self._legacy_warned = False
         self._read_lock = asyncio.Lock()
         self.readback_enabled = False
         self._tag_store = None
@@ -175,6 +183,8 @@ class OpcuaBridge:
             "status": "Not forwarding",
             "forwarded": 0,
             "failed": 0,
+            "queued": 0,
+            "held": 0,
         }
 
     def active_clients(self) -> int:
@@ -261,6 +271,9 @@ class OpcuaBridge:
             await self.nodes["Upstream.Inbox"].set_writable(True)
             await add_var(upstream, "Upstream.Status", "Status", "Not forwarding", ua.VariantType.String)
             await add_var(upstream, "Upstream.Forwarded", "Forwarded", 0, ua.VariantType.UInt64)
+            await add_var(upstream, "Upstream.Queued", "Queued", 0, ua.VariantType.UInt64)
+            await add_var(upstream, "Upstream.Held", "Held", 0, ua.VariantType.UInt64)
+            await add_var(upstream, "Upstream.Failed", "Failed", 0, ua.VariantType.UInt64)
 
             self._ns = idx
             radios = await root.add_object(ua.NodeId("Radios", idx), "Radios")
@@ -270,6 +283,14 @@ class OpcuaBridge:
             await add_var(radios, "Radios.Error", "Error", "", ua.VariantType.String)
             for master in range(1, MASTER_COUNT + 1):
                 parent = await radios.add_object(ua.NodeId(f"Master{master}", idx), f"Master{master}")
+                diag = await parent.add_object(ua.NodeId(f"Master{master}.Diagnostics", idx), "Diagnostics")
+                for label in ("Remote", "Ln", "Endpoint"):
+                    prefix = f"Master{master}.Diagnostics.{label}"
+                    await add_var(diag, prefix + "CommOK", label + "CommOK", False, ua.VariantType.Boolean)
+                    await add_var(diag, prefix + "LastSuccess", label + "LastSuccess", "", ua.VariantType.String)
+                    await add_var(diag, prefix + "Error", label + "Error", "Not yet acquired", ua.VariantType.String)
+                    await add_var(diag, prefix + "FailureCount", label + "FailureCount", 0, ua.VariantType.UInt64)
+                await add_var(diag, f"Master{master}.Diagnostics.PollDurationMs", "PollDurationMs", 0, ua.VariantType.UInt32)
                 ln = await parent.add_object(ua.NodeId(f"Master{master}.Ln", idx), "Ln")
                 for number in range(1, LN_SLOTS + 1):
                     await add_table(ln, f"Master{master}.Ln{number}", f"Ln{number}", STATUS_COLUMNS)
@@ -339,6 +360,8 @@ class OpcuaBridge:
 
     async def publish(self, trap: dict, history: list[dict], counts: dict) -> dict:
         result = {"event": False, "written": 0, "upstream": "skipped", "error": None}
+        if self.upstream["enabled"]:
+            result["upstream"] = await self._forward(trap)
         if not self.ready:
             result["error"] = self.error or "OPC UA server is not running"
             return result
@@ -394,8 +417,6 @@ class OpcuaBridge:
             except Exception:
                 pass
             return result
-        if self.upstream["enabled"]:
-            result["upstream"] = await self._forward(trap)
         return result
 
     async def set_readback(self, enabled: bool) -> None:
@@ -637,64 +658,102 @@ class OpcuaBridge:
             "receivedAt": trap["receivedAt"],
             "varbinds": trap["varbinds"],
         }
-        encoded = json.dumps(payload, separators=(",", ":"))
-        if time.monotonic() < self._forward_pause_until:
-            self._remember_forward(encoded)
-            return "queued"
-        batch: list[str] = []
-        written = 0
+        endpoint, node_id = self.upstream["endpoint"], self.upstream["nodeId"]
         try:
-            async with self._forward_lock:
-                if time.monotonic() < self._forward_pause_until:
-                    self._remember_forward(encoded)
-                    return "queued"
-                client = await asyncio.wait_for(self._forward_client(), 4.0)
-                node = client.get_node(self.upstream["nodeId"])
-                batch = list(self._forward_queue)
-                self._forward_queue.clear()
-                batch.append(encoded)
-                for item in batch:
-                    await asyncio.wait_for(node.write_value(item, ua.VariantType.String), 4.0)
-                    written += 1
-                    self.upstream["forwarded"] += 1
+            async with self._enqueue_lock:
+                await asyncio.to_thread(self._durable.put, endpoint, node_id, payload)
         except Exception as exc:
-            reason = str(exc).strip() or "Upstream did not answer"
-            self._forward_pause_until = time.monotonic() + 10
-            self._forward_pause_reason = reason
-            leftover = batch[written:] if batch else [encoded]
-            for item in leftover:
-                self._remember_forward(item)
+            log.exception("upstream trap could not be persisted")
+            return self._forward_failed(str(exc))
+        self.start_upstream_worker()
+        return "queued"
+
+    def start_upstream_worker(self) -> None:
+        if self._forward_task is None or self._forward_task.done():
+            self._forward_task = asyncio.create_task(self._upstream_worker())
+        if upstream_queue_path().exists() and not self._legacy_warned:
+            self._legacy_warned = True
+            log.warning(
+                "Legacy upstream JSON queue retained; import it with the confirmed destination before use"
+            )
+
+    async def _upstream_worker(self) -> None:
+        previous = None
+        delay = 5.0
+        retry_at = 0.0
+        refresh_at = 0.0
+        try:
+            while True:
+                destination = (self.upstream["endpoint"], self.upstream["nodeId"])
+                if destination != previous:
+                    previous = destination
+                    delay, retry_at = 5.0, 0.0
+                try:
+                    now = time.monotonic()
+                    if now >= refresh_at:
+                        total, current = await asyncio.to_thread(self._durable.counts, *destination)
+                        self.upstream["queued"] = total
+                        self.upstream["held"] = total - current
+                        await self._mirror_queue_status()
+                        refresh_at = now + 2.0
+                    if not self.upstream["enabled"] or not all(destination) or now < retry_at:
+                        await asyncio.sleep(1.0)
+                        continue
+                    item = await asyncio.to_thread(self._durable.head, *destination)
+                    if item is None:
+                        await asyncio.sleep(1.0)
+                        continue
+                    row_id, encoded = item
+                    async with self._forward_lock:
+                        if not self.upstream["enabled"] or destination != (
+                            self.upstream["endpoint"],
+                            self.upstream["nodeId"],
+                        ):
+                            continue
+                        client = await asyncio.wait_for(self._forward_client(destination[0]), 4.0)
+                        if not self.upstream["enabled"] or destination != (
+                            self.upstream["endpoint"],
+                            self.upstream["nodeId"],
+                        ):
+                            continue
+                        node = client.get_node(destination[1])
+                        await asyncio.wait_for(node.write_value(encoded, ua.VariantType.String), 4.0)
+                    await asyncio.to_thread(self._durable.acknowledge, row_id)
+                    self.upstream["forwarded"] += 1
+                    self.upstream["status"] = "Last write succeeded"
+                    delay, retry_at = 5.0, 0.0
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self._forward_failed(str(exc))
+                    log.warning("persistent upstream queue retry: %s", exc)
+                    retry_at = time.monotonic() + delay
+                    delay = min(delay * 2, 60.0)
+                    try:
+                        async with self._forward_lock:
+                            await asyncio.wait_for(self._drop_forwarder(), 4.0)
+                    except Exception:
+                        log.exception("could not close upstream client")
+                    await asyncio.sleep(1.0)
+        finally:
             try:
-                async with self._forward_lock:
-                    await self._drop_forwarder()
+                await asyncio.wait_for(self._drop_forwarder(), 4.0)
             except Exception:
-                log.exception("could not close the upstream client")
-            log.warning("upstream write failed: %s", reason)
-            return "queued"
-        waiting = len(self._forward_queue)
-        self.upstream["status"] = "Last write succeeded" if not waiting else f"Last write succeeded. {waiting} still waiting"
+                pass
+
+    async def _mirror_queue_status(self) -> None:
+        if not self.ready:
+            return
         try:
             await self._write("Upstream.Status", self.upstream["status"], ua.VariantType.String)
-            await self._write(
-                "Upstream.Forwarded", self.upstream["forwarded"], ua.VariantType.UInt64
-            )
+            for label in ("Forwarded", "Queued", "Held", "Failed"):
+                await self._write(
+                    "Upstream." + label,
+                    int(self.upstream.get(label.lower(), 0)),
+                    ua.VariantType.UInt64,
+                )
         except Exception:
             log.exception("could not mirror upstream status")
-        self._store_forward_queue()
-        return "ok"
-
-    def _remember_forward(self, encoded: str) -> None:
-        if len(self._forward_queue) == self._forward_queue.maxlen:
-            self.upstream["failed"] += 1
-        self._forward_queue.append(encoded)
-        self.upstream["status"] = f"Upstream paused. {len(self._forward_queue)} traps waiting"
-        self._store_forward_queue()
-
-    def _store_forward_queue(self) -> None:
-        try:
-            save_upstream_queue(self._forward_queue)
-        except OSError:
-            log.exception("could not save the upstream queue")
 
     def bind_tag_store(self, store) -> None:
         self._tag_store = store
@@ -879,6 +938,28 @@ class OpcuaBridge:
                         log.exception("remote tag write failed for Master%s.Remote%s.%s", master, number, name)
             written += await self._write_mib(master, "Ln", LN_SLOTS, STATUS_COLUMNS, (list(snap.get("interfaces") or []) + [[] for _ in range(MASTER_COUNT)])[master - 1], ln_offline)
             written += await self._write_mib(master, "Endpoint", ENDPOINT_SLOTS, ENDPOINT_COLUMNS, (list(snap.get("endpoints") or []) + [[] for _ in range(MASTER_COUNT)])[master - 1], end_offline)
+            health = (list(snap.get("tableHealth") or []) + [{} for _ in range(MASTER_COUNT)])[master - 1]
+            prefix = f"Master{master}.Diagnostics."
+            try:
+                active = (list(snap.get("active") or []) + [False] * MASTER_COUNT)[master - 1]
+                for label, key, offline_flag in (
+                    ("Remote", "remote", offline),
+                    ("Ln", "ln", ln_offline),
+                    ("Endpoint", "end", end_offline),
+                ):
+                    item = health.get(key, {})
+                    await self._write(
+                        prefix + label + "CommOK",
+                        bool(active and not offline_flag and item.get("lastSuccess")),
+                        ua.VariantType.Boolean,
+                    )
+                    await self._write(prefix + label + "LastSuccess", str(item.get("lastSuccess", "")), ua.VariantType.String)
+                    await self._write(prefix + label + "Error", str(item.get("error", "")), ua.VariantType.String)
+                    await self._write(prefix + label + "FailureCount", int(item.get("failures", 0)), ua.VariantType.UInt64)
+                duration = (list(snap.get("pollDurationMs") or []) + [0] * MASTER_COUNT)[master - 1]
+                await self._write(prefix + "PollDurationMs", int(duration), ua.VariantType.UInt32)
+            except Exception:
+                log.exception("master diagnostics write failed for Master%s", master)
         for key in list(self._radio_keys):
             if key in current:
                 continue
@@ -1005,8 +1086,8 @@ class OpcuaBridge:
             out[key] = _iso(value) if isinstance(value, datetime) else value
         return out
 
-    async def _forward_client(self) -> Client:
-        url = self.upstream["endpoint"]
+    async def _forward_client(self, url: str | None = None) -> Client:
+        url = self.upstream["endpoint"] if url is None else url
         if self._forwarder is not None and self._forward_url == url:
             return self._forwarder
         await self._drop_forwarder()

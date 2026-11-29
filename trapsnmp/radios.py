@@ -18,6 +18,8 @@ import threading
 import time
 from datetime import datetime, timezone
 
+from trapsnmp.reliability import IncompleteTable, env_int
+
 from pysnmp.hlapi.asyncio import (
     CommunityData,
     ContextData,
@@ -511,7 +513,7 @@ def rows_from_binds(binds: list[tuple[str, object]]) -> list[dict]:
             row[key] = None
     rows = list(grouped.values())
     rows.sort(key=lambda item: (item["ifIndex"], item["mac"]))
-    return rows[:_MAX_REMOTES]
+    return rows
 
 
 def _blank_opc(kind: str):
@@ -815,9 +817,19 @@ class OrbitMaster:
         self.stations: list[list[dict]] = [[] for _ in range(MASTER_COUNT)]
         self.interfaces: list[list[dict]] = [[] for _ in range(MASTER_COUNT)]
         self.endpoints: list[list[dict]] = [[] for _ in range(MASTER_COUNT)]
-        self.stale = [False] * MASTER_COUNT
-        self.stale_ln = [False] * MASTER_COUNT
-        self.stale_end = [False] * MASTER_COUNT
+        # Persisted measurements are not live data until a complete walk succeeds.
+        self.stale = [True] * MASTER_COUNT
+        self.stale_ln = [True] * MASTER_COUNT
+        self.stale_end = [True] * MASTER_COUNT
+        self.table_health = [
+            {key: {"lastSuccess": "", "error": "Not yet acquired", "failures": 0}
+             for key in ("remote", "ln", "end")}
+            for _ in range(MASTER_COUNT)
+        ]
+        self.poll_duration_ms = [0] * MASTER_COUNT
+        self.max_walks = env_int("TRAPSNMP_MAX_WALKS", 7, 1, MASTER_COUNT * 3)
+        self.walk_timeout = env_int("TRAPSNMP_WALK_TIMEOUT", 90, 5, 600)
+        self._config_generation = [0] * MASTER_COUNT
         self.full = [False] * MASTER_COUNT
         self._full_logged = [False] * MASTER_COUNT
         self._endpoint_full_logged = [False] * MASTER_COUNT
@@ -1059,6 +1071,8 @@ class OrbitMaster:
             "stale": list(self.stale),
             "staleLn": list(self.stale_ln),
             "staleEndpoints": list(self.stale_end),
+            "tableHealth": [{key: dict(value) for key, value in health.items()} for health in self.table_health],
+            "pollDurationMs": list(self.poll_duration_ms),
             "full": list(self.full),
             "alarms": list(self.alarms),
             "updatedAt": self.updated_at,
@@ -1105,6 +1119,8 @@ class OrbitMaster:
         if not 5 <= int(interval) <= 300:
             raise ValueError("Poll interval must be from 5 to 300 seconds.")
         previous = list(self.hosts)
+        previous_active = list(self.active)
+        transport_changed = (self.community, self.port) != (community.strip(), int(port))
         self.hosts = parsed
         while len(previous) < MASTER_COUNT:
             previous.append("")
@@ -1125,6 +1141,18 @@ class OrbitMaster:
             while len(flags) < MASTER_COUNT:
                 flags.append(False)
             self.active = flags
+        for index in range(MASTER_COUNT):
+            if (
+                transport_changed
+                or previous[index] != parsed[index]
+                or previous_active[index] != self.active[index]
+            ):
+                self._config_generation[index] += 1
+                self.stale[index] = self.stale_ln[index] = self.stale_end[index] = True
+                for health in self.table_health[index].values():
+                    health.update(lastSuccess="", error="Configuration changed")
+                self.preview_remotes[index] = []
+                self.preview_endpoints[index] = []
         self._save()
         self._ensure_loop()
 
@@ -1135,6 +1163,11 @@ class OrbitMaster:
         if enabled and not self.hosts[index]:
             raise ValueError("Enter an address before activating this station.")
         turning_off = self.active[index] and not enabled
+        if self.active[index] != bool(enabled):
+            self._config_generation[index] += 1
+            self.stale[index] = self.stale_ln[index] = self.stale_end[index] = True
+            for health in self.table_health[index].values():
+                health.update(lastSuccess="", error="Awaiting acquisition" if enabled else "Disabled")
         self.active[index] = bool(enabled)
         if turning_off:
             self.quieted.append((index, list(self.stations[index])))
@@ -1203,6 +1236,9 @@ class OrbitMaster:
         self.stale[index] = True
         self.stale_ln[index] = True
         self.stale_end[index] = True
+        for health in self.table_health[index].values():
+            health["error"] = text
+            health["failures"] += 1
         self._refresh_error()
 
     def _refresh_error(self) -> None:
@@ -1223,11 +1259,15 @@ class OrbitMaster:
         self._master_busy[index] = True
         self.polling = True
         poll_at = time.monotonic()
+        generation = self._config_generation[index]
         packet = None
         try:
             if not is_loopback(host):
                 packet = await self._fetch_tables(host)
             async with self._lock:
+                if not self.active[index] or generation != self._config_generation[index]:
+                    return
+                self.poll_duration_ms[index] = int((time.monotonic() - poll_at) * 1000)
                 self._apply_master(index, host, packet, poll_at)
         except asyncio.CancelledError:
             raise
@@ -1252,6 +1292,11 @@ class OrbitMaster:
             if self.master_errors[index]:
                 log.info("GE Master Station %s poll recovered", index + 1)
             self.master_errors[index] = None
+            self.stale[index] = self.stale_ln[index] = self.stale_end[index] = False
+            now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            for health in self.table_health[index].values():
+                health["lastSuccess"] = now
+                health["error"] = ""
             self._refresh_error()
             self.updated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
             return
@@ -1261,6 +1306,14 @@ class OrbitMaster:
         remote_binds = packet.get("remote")
         ln_binds = packet.get("ln")
         end_binds = packet.get("end")
+        for key, result in (("remote", remote_binds), ("ln", ln_binds), ("end", end_binds)):
+            health = self.table_health[index][key]
+            if result is None or isinstance(result, Exception):
+                health["error"] = str(result or "Missing table")[:300]
+                health["failures"] += 1
+            else:
+                health["lastSuccess"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                health["error"] = ""
         notes: list[str] = []
         incoming = None
         incoming_end = None
@@ -1279,8 +1332,6 @@ class OrbitMaster:
                 if mac:
                     seen.add(mac)
                 incoming.append(row)
-                if len(incoming) >= _MAX_REMOTES:
-                    break
             incoming = [
                 row
                 for row in incoming
@@ -1346,21 +1397,23 @@ class OrbitMaster:
     def _engine_pool(self) -> asyncio.Queue:
         if self._pool is None:
             self._pool = asyncio.Queue()
-            for _number in range(MASTER_COUNT * 3):
+            for _number in range(self.max_walks):
                 snmp = SnmpEngine()
                 self._engines.append(snmp)
                 self._pool.put_nowait(snmp)
         return self._pool
 
     async def _fetch_tables(self, host: str) -> dict:
-        """Walk the three MIB tables at the same time. Each walk has its own engine."""
+        """Walk the three MIB tables concurrently, bounded by the shared engine pool."""
+        port, community = self.port, self.community
 
         async def one(base: str, columns, rows: int):
             pool = self._engine_pool()
             snmp = await pool.get()
             try:
-                return await _walk(
-                    snmp, host, self.port, self.community, base, walk_limit(columns, rows)
+                return await asyncio.wait_for(
+                    _walk(snmp, host, port, community, base, walk_limit(columns, rows)),
+                    timeout=self.walk_timeout,
                 )
             finally:
                 pool.put_nowait(snmp)
@@ -1380,8 +1433,15 @@ class OrbitMaster:
 
 
 def walk_limit(columns, rows: int) -> int:
-    """How many varbinds a full table can return, including one step past the end."""
-    return (rows + 1) * (len(columns) + 1)
+    """Per-table acquisition limit. Overflow is not a complete inventory."""
+    needed = (rows + 1) * (len(columns) + 1)
+    if rows == _MAX_REMOTES:
+        return max(8192, needed)
+    if rows == LN_SLOTS:
+        return max(256, needed)
+    if rows == ENDPOINT_SLOTS:
+        return max(16384, needed)
+    return needed
 
 
 async def _walk(engine, host: str, port: int, community: str, base: str = ENTRY, limit: int | None = None) -> list[tuple[str, object]]:
@@ -1395,6 +1455,8 @@ async def _walk(engine, host: str, port: int, community: str, base: str = ENTRY,
             bulkWalkCmd(engine, auth, target, context, 0, 25, request, lexicographicMode=False),
             cap,
         )
+    except IncompleteTable:
+        raise
     except Exception:
         log.info("bulk walk failed, falling back to get-next")
         return await _collect(
@@ -1414,5 +1476,5 @@ async def _collect(stream, limit: int) -> list[tuple[str, object]]:
             name = ".".join(str(int(part)) for part in var_bind[0])
             found.append((name, var_bind[1]))
             if len(found) > limit:
-                return found
+                raise IncompleteTable(f"SNMP table exceeds {limit} varbinds; inventory not applied")
     return found

@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from trapsnmp import __version__
 from trapsnmp.agent import SnmpAgent
 from trapsnmp.catalog import OID_RE, PRESETS, classify_trap, display_value, oid_name
+from trapsnmp.reliability import env_int
 from trapsnmp.radios import CONN_REM_COLUMNS, ENTRY, LINK_STATUS, MASTER_COUNT, MODULATION, OrbitMaster, SIMULATED_OID, slot_fields
 from trapsnmp.trap_tags import TrapTags
 from trapsnmp.opcua_out import NS_URI, REMOTE_TAG_COUNT, OpcuaBridge
@@ -182,7 +183,12 @@ class Service:
         if self._started:
             return
         self._started = True
-        await self.snmp.start(trap_candidates(getattr(self, "trap_port", 162) or 162))
+        if os.getenv("TRAPSNMP_TRAP_PORT", "").strip():
+            ports = (env_int("TRAPSNMP_TRAP_PORT", 162, 1, 65535),)
+        else:
+            ports = trap_candidates(getattr(self, "trap_port", 162) or 162)
+        self.opc.start_upstream_worker()
+        await self.snmp.start(ports)
         if self.agent.active:
             await self.agent.start()
         else:
