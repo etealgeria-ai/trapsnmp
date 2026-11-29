@@ -732,32 +732,45 @@ const RADIO_COLUMNS = [
   ["allIp", "1.3.6.1.4.1.4130.10.2.5.1.2.2.1.18"],
 ];
 
+function opcOpenSet() {
+  if (!state.opcOpen) state.opcOpen = { trapsnmp: true, Radios: true, Master1: false, Master2: false, Master3: false };
+  return state.opcOpen;
+}
+
 function opcTree() {
   const host = document.getElementById("opc-tree");
   if (!host) return;
-  const sig = `${state.opcFolder}|${state.opcMaster}`;
+  const open = opcOpenSet();
+  const sig = ["trapsnmp", "Radios", "Master1", "Master2", "Master3"].map((name) => (open[name] ? "1" : "0")).join("") + "|" + state.opcFolder;
   if (host.dataset.sig === sig) return;
   host.dataset.sig = sig;
   const current = state.opcFolder;
-  const button = (id, label, cls) =>
-    `<button type="button" class="${cls}${id === current ? " selected" : ""}" data-opc="${esc(id)}">${esc(label)}</button>`;
-  const masters = ["Master1", "Master2", "Master3"].map((name) => {
-    const open = state.opcMaster === name;
-    const remotes = open
-      ? Array.from({ length: 255 }, (_, index) => button(`${name}.Remote${index + 1}`, `Remote${index + 1}`, "remote")).join("")
-      : "";
-    return button(name, `${open ? "▾" : "▸"} ${name}`, "master") + remotes;
-  }).join("");
-  host.innerHTML = [
-    button("trapsnmp", "trapsnmp", ""),
-    button("Latest", "Latest", "child"),
-    button("Gateway", "Gateway", "child"),
-    button("Upstream", "Upstream", "child"),
-    button("Recent", "Recent", "child"),
-    button("Radios", "Radios", "child"),
-    masters,
-    button("Tags", "Tags", "child"),
-  ].join("");
+  const button = (id, label, cls, branch) => {
+    const text = branch ? `${open[id] ? "▾" : "▸"} ${label}` : label;
+    return `<button type="button" class="${cls}${id === current ? " selected" : ""}" data-opc="${esc(id)}">${esc(text)}</button>`;
+  };
+  const parts = [button("trapsnmp", "trapsnmp", "", true)];
+  if (open.trapsnmp) {
+    parts.push(
+      button("Latest", "Latest", "child", false),
+      button("Gateway", "Gateway", "child", false),
+      button("Upstream", "Upstream", "child", false),
+      button("Recent", "Recent", "child", false),
+      button("Radios", "Radios", "child", true),
+    );
+    if (open.Radios) {
+      for (const name of ["Master1", "Master2", "Master3"]) {
+        parts.push(button(name, name, "master", true));
+        if (open[name]) {
+          for (let index = 1; index <= 255; index += 1) {
+            parts.push(button(`${name}.Remote${index}`, `Remote${index}`, "remote", false));
+          }
+        }
+      }
+    }
+    parts.push(button("Tags", "Tags", "child", false));
+  }
+  host.innerHTML = parts.join("");
 }
 
 async function refreshOpc() {
@@ -807,12 +820,15 @@ if (!window.__trapsnmpOpcTree) {
     const button = event.target.closest("[data-opc]");
     if (!button) return;
     const folder = button.dataset.opc;
-    if (folder === "Master1" || folder === "Master2" || folder === "Master3") {
-      const open = !!document.querySelector(`#opc-tree [data-opc^="${folder}.Remote"]`);
-      state.opcMaster = open ? "" : folder;
-    } else if (folder === "Radios" || !folder.includes(".Remote")) {
-      state.opcMaster = "";
-    }
+    const open = opcOpenSet();
+    const visible = {
+      trapsnmp: !!document.querySelector('#opc-tree [data-opc="Latest"]'),
+      Radios: !!document.querySelector('#opc-tree [data-opc="Master1"]'),
+      Master1: !!document.querySelector('#opc-tree [data-opc="Master1.Remote1"]'),
+      Master2: !!document.querySelector('#opc-tree [data-opc="Master2.Remote1"]'),
+      Master3: !!document.querySelector('#opc-tree [data-opc="Master3.Remote1"]'),
+    };
+    if (Object.prototype.hasOwnProperty.call(visible, folder)) open[folder] = !visible[folder];
     state.opcFolder = folder;
     const host = document.getElementById("opc-tree");
     if (host) delete host.dataset.sig;
