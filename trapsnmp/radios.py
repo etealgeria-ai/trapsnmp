@@ -667,8 +667,8 @@ def simulated_endpoints(master: int, host: str) -> list[dict]:
     return rows
 
 
-def assign_slots(previous: list[dict], incoming: list[dict]) -> tuple[list[dict], list[str]]:
-    """Keep each radio in the slot it already has. A missing radio stays put and is marked absent."""
+def assign_slots(previous: list[dict], incoming: list[dict], limit: int = _MAX_REMOTES) -> tuple[list[dict], list[str]]:
+    """Keep each MAC in the slot it already has. A missing device stays put and is marked absent."""
     slots: list[dict | None] = []
     by_mac: dict[str, int] = {}
     added: list[str] = []
@@ -700,7 +700,7 @@ def assign_slots(previous: list[dict], incoming: list[dict]) -> tuple[list[dict]
                 placed = index
                 break
         if placed is None:
-            if len(slots) >= _MAX_REMOTES:
+            if len(slots) >= limit:
                 continue
             slots.append(None)
             placed = len(slots) - 1
@@ -1014,7 +1014,7 @@ class OrbitMaster:
                             self._sim_stats.setdefault(index, {}),
                         )
                         interfaces[index] = [simulated_ln(index + 1, host)]
-                        endpoints[index] = simulated_endpoints(index + 1, host)
+                        incoming_end = simulated_endpoints(index + 1, host)
                     else:
                         try:
                             binds = await _walk(self._engine(), host, self.port, self.community)
@@ -1026,6 +1026,7 @@ class OrbitMaster:
                             self.stale[index] = True
                             continue
                         incoming = []
+                        incoming_end = None
                         seen: set[str] = set()
                         for row in rows_from_binds(binds):
                             row["master"] = host
@@ -1045,15 +1046,22 @@ class OrbitMaster:
                             interfaces[index] = list(self.interfaces[index])
                         try:
                             end_binds = await _walk(self._engine(), host, self.port, self.community, ENDPOINT_ENTRY)
-                            endpoints[index] = rows_from_entry(end_binds, ENDPOINT_ENTRY, ENDPOINT_COLUMNS, mac_index=True)[:ENDPOINT_SLOTS]
+                            incoming_end = rows_from_entry(end_binds, ENDPOINT_ENTRY, ENDPOINT_COLUMNS, mac_index=True)
+                            for row in incoming_end:
+                                row["master"] = host
                         except Exception as exc:
                             errors.append(f"{host} endpoints: {exc}")
                             endpoints[index] = list(self.endpoints[index])
+                            incoming_end = None
                     placed, added = assign_slots(self.stations[index], incoming)
                     stations[index] = placed
+                    end_added: list[str] = []
+                    if incoming_end is not None:
+                        end_placed, end_added = assign_slots(self.endpoints[index], incoming_end, ENDPOINT_SLOTS)
+                        endpoints[index] = end_placed
                     self.stale[index] = False
                     self._note_full(index, occupied=sum(1 for row in placed if row and row.get("mac")))
-                    if added:
+                    if added or end_added:
                         self._save()
                 if any(stations) or not errors:
                     self.stations = stations

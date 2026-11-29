@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 
 from trapsnmp.agent import COMPARISONS
-from trapsnmp.radios import _MAX_REMOTES
+from trapsnmp.radios import ENDPOINT_SLOTS, _MAX_REMOTES
 from trapsnmp.snmp_in import _clean_user
 
 log = logging.getLogger("trapsnmp.settings")
@@ -39,6 +39,24 @@ _REMOTE_FIELDS = (
     "oid",
     "master",
     "source",
+    "absent",
+    "txPackets",
+    "txBytes",
+    "rxPackets",
+    "rxBytes",
+    "txError",
+    "rxError",
+    "txDrop",
+    "rxDrop",
+)
+_ENDPOINT_FIELDS = (
+    "ifIndex",
+    "mac",
+    "address",
+    "ip",
+    "ttl",
+    "remote",
+    "master",
     "absent",
     "txPackets",
     "txBytes",
@@ -235,6 +253,21 @@ def save(service) -> None:
                     section[key] = str(value)
             if section:
                 parser[f"master{master_index}.remote.{index}"] = section
+    for master_index, rows in enumerate(service.radios.endpoints, start=1):
+        for index, row in enumerate(rows, start=1):
+            if not row or not row.get("mac"):
+                continue
+            section = {}
+            for key in _ENDPOINT_FIELDS:
+                value = row.get(key)
+                if value is None or value == "":
+                    continue
+                if key == "absent":
+                    section[key] = "true" if value else "false"
+                else:
+                    section[key] = str(value)
+            if section:
+                parser[f"master{master_index}.endpoint.{index}"] = section
     path = ini_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".ini.tmp")
@@ -421,6 +454,25 @@ def _apply(service, parser: configparser.ConfigParser) -> None:
                     row["master"] = hosts[0]
                 row["source"] = hosts[0]
     service.radios.stations = loaded
+    ends: list[list] = [[], [], []]
+    for section in parser.sections():
+        if not (section.startswith("master") and ".endpoint." in section):
+            continue
+        try:
+            master_index = int(section[6 : section.index(".endpoint.")])
+            endpoint_index = int(section.rsplit(".", 1)[1])
+        except ValueError:
+            continue
+        if master_index not in (1, 2, 3) or endpoint_index < 1 or endpoint_index > ENDPOINT_SLOTS:
+            continue
+        row = _remote_row_fields(parser[section], _ENDPOINT_FIELDS)
+        if not row or not row.get("mac"):
+            continue
+        group = ends[master_index - 1]
+        while len(group) < endpoint_index:
+            group.append(None)
+        group[endpoint_index - 1] = row
+    service.radios.endpoints = ends
     for master_index, rows in enumerate(loaded, start=1):
         for row in rows:
             if not row:
@@ -434,8 +486,12 @@ def _apply(service, parser: configparser.ConfigParser) -> None:
 
 
 def _remote_row(item) -> dict:
+    return _remote_row_fields(item, _REMOTE_FIELDS)
+
+
+def _remote_row_fields(item, fields) -> dict:
     row = {}
-    for key in _REMOTE_FIELDS:
+    for key in fields:
         if key not in item:
             continue
         raw = item.get(key, "")

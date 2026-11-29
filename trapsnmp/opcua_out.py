@@ -841,10 +841,15 @@ class OpcuaBridge:
     async def _write_mib(self, master: int, label: str, limit: int, columns, rows, offline: bool) -> int:
         written = 0
         group = list(rows or [])
-        status = ua.StatusCodes.UncertainNoCommunicationLastUsableValue if offline else None
         for number, row in enumerate(group[:limit], start=1):
             if not row:
                 continue
+            if offline:
+                status = ua.StatusCodes.UncertainNoCommunicationLastUsableValue
+            elif row.get("absent"):
+                status = ua.StatusCodes.BadOutOfService
+            else:
+                status = None
             for name, value, kind in column_values(row, columns):
                 try:
                     await self._write(f"Master{master}.{label}{number}.{name}", value, _TAG_TYPES[kind], status)
