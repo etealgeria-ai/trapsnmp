@@ -735,17 +735,18 @@ const RADIO_COLUMNS = [
 function opcTree() {
   const host = document.getElementById("opc-tree");
   if (!host) return;
-  const sig = `${state.opcFolder}|${state.opcRadios}|${state.opcMaster}`;
+  const sig = `${state.opcFolder}|${state.opcMaster}`;
   if (host.dataset.sig === sig) return;
   host.dataset.sig = sig;
   const current = state.opcFolder;
   const button = (id, label, cls) =>
     `<button type="button" class="${cls}${id === current ? " selected" : ""}" data-opc="${esc(id)}">${esc(label)}</button>`;
   const masters = ["Master1", "Master2", "Master3"].map((name) => {
-    const remotes = state.opcMaster === name
+    const open = state.opcMaster === name;
+    const remotes = open
       ? Array.from({ length: 255 }, (_, index) => button(`${name}.Remote${index + 1}`, `Remote${index + 1}`, "remote")).join("")
       : "";
-    return button(name, name, "master") + remotes;
+    return button(name, `${open ? "▾" : "▸"} ${name}`, "master") + remotes;
   }).join("");
   host.innerHTML = [
     button("trapsnmp", "trapsnmp", ""),
@@ -800,17 +801,24 @@ async function refreshOpc() {
   }
 }
 
-document.getElementById("opc-tree")?.addEventListener("click", (event) => {
-  const button = event.target.closest("[data-opc]");
-  if (!button) return;
-  const folder = button.dataset.opc;
-  if (folder === "Radios") state.opcMaster = "";
-  if (folder === "Master1" || folder === "Master2" || folder === "Master3") {
-    state.opcMaster = state.opcMaster === folder ? "" : folder;
-  }
-  state.opcFolder = folder;
-  refreshOpc();
-});
+if (!window.__trapsnmpOpcTree) {
+  window.__trapsnmpOpcTree = true;
+  document.getElementById("opc-tree")?.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-opc]");
+    if (!button) return;
+    const folder = button.dataset.opc;
+    if (folder === "Master1" || folder === "Master2" || folder === "Master3") {
+      const open = !!document.querySelector(`#opc-tree [data-opc^="${folder}.Remote"]`);
+      state.opcMaster = open ? "" : folder;
+    } else if (folder === "Radios" || !folder.includes(".Remote")) {
+      state.opcMaster = "";
+    }
+    state.opcFolder = folder;
+    const host = document.getElementById("opc-tree");
+    if (host) delete host.dataset.sig;
+    refreshOpc();
+  });
+}
 
 document.getElementById("opc-filter")?.addEventListener("input", () => {
   if (state.view === "opc") refreshOpc();
