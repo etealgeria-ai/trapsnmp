@@ -113,6 +113,14 @@ _OPC_KIND = {
 }
 
 # Short names the console already shows, then one tag per MIB column.
+def radio_display_name(name: str) -> str:
+    """Short OPC UA display name. The node path keeps the MIB name."""
+    prefix = "mIfLnStatusConnRem"
+    if name.startswith(prefix) and len(name) > len(prefix):
+        return name[len(prefix):]
+    return name
+
+
 OPC_TAGS = (
     ("remote_mac", "string"),
     ("remote_ip", "string"),

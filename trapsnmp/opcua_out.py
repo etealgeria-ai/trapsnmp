@@ -13,7 +13,7 @@ from asyncua import Client, Server, ua
 
 from trapsnmp.opc_users import USER_POLICY, PasswordUsers
 from trapsnmp.pki import PROFILES, Pki
-from trapsnmp.radios import OPC_TAGS, remote_opc_values
+from trapsnmp.radios import OPC_TAGS, radio_display_name, remote_opc_values
 from trapsnmp.trap_tags import startup_nodes
 
 log = logging.getLogger("trapsnmp.opcua")
@@ -172,6 +172,7 @@ class OpcuaBridge:
                 )
                 self.nodes[node_key] = node
                 self.node_ids[node_key] = f"ns={idx};s={node_key}"
+                return node
 
             await add_var(gateway, "Gateway.Listening", "Listening", False, ua.VariantType.Boolean)
             await add_var(gateway, "Gateway.UdpPort", "UdpPort", 0, ua.VariantType.UInt16)
@@ -213,13 +214,19 @@ class OpcuaBridge:
                         f"Remote{number}",
                     )
                     for name, kind in OPC_TAGS:
-                        await add_var(
+                        node = await add_var(
                             folder,
                             f"Master{master}.Remote{number}.{name}",
                             name,
                             _TAG_INITIAL[kind],
                             _TAG_TYPES[kind],
                         )
+                        short = radio_display_name(name)
+                        if short != name:
+                            await node.write_attribute(
+                                ua.AttributeIds.DisplayName,
+                                ua.DataValue(ua.Variant(ua.LocalizedText(short), ua.VariantType.LocalizedText)),
+                            )
             await self._install_tag_nodes()
 
             event_type = await server.create_custom_event_type(
@@ -464,7 +471,7 @@ class OpcuaBridge:
                 text = f"{text} ({quality})" if text else quality
             items.append(
                 {
-                    "name": key.split(".")[-1] if "." in key else key,
+                    "name": radio_display_name(key.split(".")[-1] if "." in key else key),
                     "nodeId": f"ns={ns};s={key}",
                     "path": _node_path(key),
                     "value": text,
