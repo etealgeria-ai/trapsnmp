@@ -683,6 +683,7 @@ def assign_slots(previous: list[dict], incoming: list[dict], limit: int = _MAX_R
         slots.append(dict(row))
         by_mac[mac] = len(slots) - 1
     seen: set[str] = set()
+    incoming_macs = {str(row.get("mac") or "") for row in incoming if row.get("mac")}
     for row in incoming:
         mac = str(row.get("mac") or "")
         if mac and mac in by_mac:
@@ -699,6 +700,14 @@ def assign_slots(previous: list[dict], incoming: list[dict], limit: int = _MAX_R
             if current is None or not current.get("mac"):
                 placed = index
                 break
+        if placed is None and len(slots) >= limit:
+            for index, current in enumerate(slots):
+                if current and current.get("absent") and str(current.get("mac") or "") not in incoming_macs:
+                    placed = index
+                    old = str(current.get("mac") or "")
+                    by_mac.pop(old, None)
+                    log.info("Slot %s now belongs to %s; %s was absent", index + 1, mac or "?", old)
+                    break
         if placed is None:
             if len(slots) >= limit:
                 continue
