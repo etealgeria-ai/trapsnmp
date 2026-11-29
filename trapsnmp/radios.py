@@ -679,6 +679,11 @@ def simulated_endpoints(master: int, host: str) -> list[dict]:
     return rows
 
 
+def _mac_key(value) -> str:
+    """One MAC is one key, whatever way it was written."""
+    return _as_mac(value) or str(value or "").strip().upper()
+
+
 def assign_slots(previous: list[dict], incoming: list[dict], limit: int = _MAX_REMOTES) -> tuple[list[dict], list[str]]:
     """Keep each MAC in the slot it already has. A missing device stays put and is marked absent."""
     slots: list[dict | None] = []
@@ -688,21 +693,29 @@ def assign_slots(previous: list[dict], incoming: list[dict], limit: int = _MAX_R
         if not row or not row.get("mac"):
             slots.append(None)
             continue
-        mac = str(row["mac"])
-        if mac in by_mac:
+        mac = _mac_key(row.get("mac"))
+        if not mac or mac in by_mac:
             slots.append(None)
             continue
-        slots.append(dict(row))
+        kept = dict(row)
+        kept["mac"] = mac
+        if _as_mac(kept.get("address")):
+            kept["address"] = mac
+        slots.append(kept)
         by_mac[mac] = len(slots) - 1
     seen: set[str] = set()
-    incoming_macs = {str(row.get("mac") or "") for row in incoming if row.get("mac")}
+    incoming_macs = {_mac_key(row.get("mac")) for row in incoming if row.get("mac")}
+    incoming_macs.discard("")
     for row in incoming:
-        mac = str(row.get("mac") or "")
+        mac = _mac_key(row.get("mac"))
         if mac and mac in by_mac:
             current = slots[by_mac[mac]] or {}
             for key, value in row.items():
                 if value not in (None, ""):
                     current[key] = value
+            current["mac"] = mac
+            if _as_mac(current.get("address")):
+                current["address"] = mac
             current["absent"] = False
             slots[by_mac[mac]] = current
             seen.add(mac)
@@ -714,9 +727,9 @@ def assign_slots(previous: list[dict], incoming: list[dict], limit: int = _MAX_R
                 break
         if placed is None and len(slots) >= limit:
             for index, current in enumerate(slots):
-                if current and current.get("absent") and str(current.get("mac") or "") not in incoming_macs:
+                if current and current.get("absent") and _mac_key(current.get("mac")) not in incoming_macs:
                     placed = index
-                    old = str(current.get("mac") or "")
+                    old = _mac_key(current.get("mac"))
                     by_mac.pop(old, None)
                     log.info("Slot %s now belongs to %s; %s was absent", index + 1, mac or "?", old)
                     break
@@ -726,6 +739,10 @@ def assign_slots(previous: list[dict], incoming: list[dict], limit: int = _MAX_R
             slots.append(None)
             placed = len(slots) - 1
         fresh = dict(row)
+        if mac:
+            fresh["mac"] = mac
+            if _as_mac(fresh.get("address")):
+                fresh["address"] = mac
         fresh["absent"] = False
         slots[placed] = fresh
         if mac:
@@ -733,7 +750,7 @@ def assign_slots(previous: list[dict], incoming: list[dict], limit: int = _MAX_R
             seen.add(mac)
             added.append(mac)
     for row in slots:
-        if row and row.get("mac") and str(row["mac"]) not in seen:
+        if row and row.get("mac") and _mac_key(row.get("mac")) not in seen:
             row["absent"] = True
     while slots and (slots[-1] is None or not slots[-1].get("mac")):
         slots.pop()
@@ -881,7 +898,10 @@ class OrbitMaster:
                 row["master"] = self.hosts[index]
                 row["source"] = source
                 row["absent"] = False
-                mac = _as_mac(row.get("mac")) or str(row.get("mac") or "")
+                mac = _mac_key(row.get("mac"))
+                row["mac"] = mac
+                if _as_mac(row.get("address")):
+                    row["address"] = mac
                 if mac and mac in positions:
                     slot = positions[mac]
                     existing = dict(current[slot] or {})
@@ -1133,6 +1153,12 @@ class OrbitMaster:
                     if added or end_added:
                         need_save = True
                 if any(stations) or not errors:
+                    for index in range(MASTER_COUNT):
+                        # A trap may have stored a MAC while this walk was running.
+                        live = [row for row in stations[index] if row and row.get("mac") and not row.get("absent")]
+                        stations[index], extra = assign_slots(self.stations[index], live)
+                        if extra:
+                            need_save = True
                     self.stations = stations
                     self.interfaces = interfaces
                     self.endpoints = endpoints
